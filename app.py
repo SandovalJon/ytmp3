@@ -52,8 +52,8 @@ STATIC_DIR = BASE_DIR / "static"
 DEFAULT_DOWNLOAD_DIR = Path.home() / "Music" / "YouTube Music MP3"
 
 # Versión de la app: 1.0 = base · 1.1 = criterio «ya la tienes» · 1.2 = rango 1–7 min
-# 1.3 = actualización automática al iniciar
-APP_VERSION = "1.3"
+# 1.3 = actualización automática al iniciar · 1.4 = recorte por canción antes de descargar
+APP_VERSION = "1.4"
 
 # Auto-actualización: al arrancar se mira la versión publicada en GitHub
 # (rama main de este mismo repo) y, si es mayor, se descargan los archivos
@@ -212,6 +212,68 @@ def dur_range_secs(dmin_raw, dmax_raw):
     dmin = max(0.0, dmin)
     dmax = max(dmin, dmax)
     return dmin, dmax
+
+
+def parse_time_secs(value):
+    """Acepta segundos ('90', '90.5'), 'm:ss' o 'h:mm:ss'. Vacío/inválido -> None."""
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        v = float(value)
+        return v if v >= 0 else None
+    s = str(value).strip()
+    if not s:
+        return None
+    try:
+        if ":" not in s:
+            v = float(s)
+            return v if v >= 0 else None
+        parts = s.split(":")
+        if len(parts) not in (2, 3):
+            return None
+        nums = [float(p) for p in parts]
+        if any(n < 0 for n in nums):
+            return None
+        if len(parts) == 2:
+            return nums[0] * 60 + nums[1]
+        return nums[0] * 3600 + nums[1] * 60 + nums[2]
+    except (TypeError, ValueError):
+        return None
+
+
+def normalize_trim(item: dict):
+    """Devuelve (start, end) en segundos o (None, None) si no hay recorte válido.
+
+    Un recorte válido exige al menos un extremo y, si están los dos, start < end.
+    Si end supera la duración conocida, se recorta a la duración.
+    """
+    start = parse_time_secs(item.get("trim_start"))
+    end = parse_time_secs(item.get("trim_end"))
+    if start is None and end is None:
+        return None, None
+    if start is None:
+        start = 0.0
+    dur = item.get("duration")
+    try:
+        dur = float(dur) if dur is not None else None
+    except (TypeError, ValueError):
+        dur = None
+    if end is not None and dur is not None and end > dur:
+        end = dur
+    if end is not None and end <= start:
+        return None, None
+    if start == 0.0 and (end is None or (dur is not None and end >= dur)):
+        return None, None  # equivale a la canción completa
+    return start, end
+
+
+def trim_suffix(start, end) -> str:
+    def fmt(v):
+        if v is None:
+            return "fin"
+        total = int(round(v))
+        return f"{total // 60}m{total % 60:02d}s"
+    return f" [recorte {fmt(start)}-{fmt(end)}]"
 
 
 def duration_in_range(duration, dmin: float, dmax: float) -> bool:
@@ -415,15 +477,17 @@ def download_job(job: dict, items: list, quality: str, base_dir: str, cookies_fi
         def one(item, pos):
             vid = item["id"]
             title = item.get("title") or vid
+            trim_start, trim_end = normalize_trim(item)
+            has_trim = trim_start is not None
             if job["cancel"].is_set():
                 return
-            if not item.get("force") and title_key(title) in existing_keys:
+            if not item.get("force") and not has_trim and title_key(title) in existing_keys:
                 log_job(job, f"Ya la tienes, saltada: {title}")
                 with lock:
                     job["skipped"] += 1
                     job["results"].append({"id": vid, "title": title, "status": "saltada"})
                 return
-            if not item.get("force") and not duration_in_range(item.get("duration"), dmin, dmax):
+            if not item.get("force") and not has_trim and not duration_in_range(item.get("duration"), dmin, dmax):
                 log_job(job, f"Fuera de rango ({range_label}), saltada: {title}")
                 with lock:
                     job["skipped"] += 1
@@ -433,9 +497,18 @@ def download_job(job: dict, items: list, quality: str, base_dir: str, cookies_fi
                 track_no = int(item.get("num") or pos)
             except (TypeError, ValueError):
                 track_no = pos
-            outtmpl = str(final_dir / f"{track_no:02d} - %(title)s.%(ext)s")
+            suffix = trim_suffix(trim_start, trim_end) if has_trim else ""
+            outtmpl = str(final_dir / f"{track_no:02d} - %(title)s{suffix}.%(ext)s")
+            trim_args = []
+            if has_trim:
+                end_txt = "" if trim_end is None else f"{trim_end:g}"
+                section = f"*{trim_start:g}-{end_txt}"
+                # --download-sections baja SOLO ese tramo (no la canción entera)
+                # y --force-keyframes-at-cuts hace el corte exacto, no por keyframe.
+                trim_args = ["--download-sections", section, "--force-keyframes-at-cuts"]
+                log_job(job, f"Recorte: {trim_start:g}s–{trim_end if trim_end is not None else 'fin'}s en: {title}")
             cmd = [
-                sys.executable, "-m", "yt_dlp", *JS_RUNTIME_ARGS, *cookies_args,
+                sys.executable, "-m", "yt_dlp", *JS_RUNTIME_ARGS, *cookies_args, *trim_args,
                 "-x", "--audio-format", "mp3", "--audio-quality", quality,
                 "--embed-metadata", "--embed-thumbnail",
                 "--ffmpeg-location", FFMPEG_PATH,
@@ -513,7 +586,8 @@ def download_job(job: dict, items: list, quality: str, base_dir: str, cookies_fi
             with lock:
                 if success:
                     job["done"] += 1
-                    existing_keys.add(title_key(title))
+                    if not has_trim:
+                        existing_keys.add(title_key(title))
                     job["results"].append({"id": vid, "title": title, "status": "ok"})
                 else:
                     job["failed"] += 1
@@ -662,8 +736,12 @@ def api_download():
                 dur = float((it or {}).get("duration"))
             except (TypeError, ValueError):
                 dur = None
+            t_start, t_end = normalize_trim({"trim_start": (it or {}).get("trim_start"),
+                                             "trim_end": (it or {}).get("trim_end"),
+                                             "duration": dur})
             clean_items.append({"id": vid, "title": str(it.get("title") or vid), "num": num,
-                                "force": bool((it or {}).get("force")), "duration": dur})
+                                "force": bool((it or {}).get("force")), "duration": dur,
+                                "trim_start": t_start, "trim_end": t_end})
     if not clean_items:
         return jsonify({"error": "No hay canciones seleccionadas."}), 400
     # Sin número original (p. ej. reintento antiguo): numerar en orden

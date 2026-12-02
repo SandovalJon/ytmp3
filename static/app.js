@@ -13,6 +13,27 @@ const fmtDur = (s) => {
 };
 const esc = (str) => String(str ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" }[c]));
 
+// Recorte: acepta "90", "1:30" o "1:02:03". Vacío/inválido -> null
+const parseTime = (v) => {
+  if (v == null) return null;
+  const s = String(v).trim();
+  if (!s) return null;
+  if (!s.includes(":")) { const n = Number(s); return isNaN(n) || n < 0 ? null : n; }
+  const p = s.split(":").map(Number);
+  if (p.length < 2 || p.length > 3 || p.some(n => isNaN(n) || n < 0)) return null;
+  return p.length === 2 ? p[0] * 60 + p[1] : p[0] * 3600 + p[1] * 60 + p[2];
+};
+const trimOf = (t) => {
+  const start = parseTime(t.trim_start);
+  const end = parseTime(t.trim_end);
+  if (start === null && end === null) return null;
+  const s = start ?? 0;
+  const e = end ?? (t.duration != null ? Number(t.duration) : null);
+  if (e !== null && e <= s) return { invalid: true };
+  if (s === 0 && (end === null || (t.duration != null && e >= Number(t.duration)))) return null;
+  return { start: s, end: e };
+};
+
 // Cargar carpeta por defecto
 fetch("/api/health").then(r => r.json()).then(d => {
   if (d.version) $("#app-version").textContent = "v" + d.version;
@@ -96,6 +117,12 @@ function renderTrackList() {
       <div>
         <div class="t-title"${outr ? ` data-note="${esc(note)}"` : ""}>${esc(t.title)}</div>
         <div class="t-sub">${[esc(t.uploader || ""), esc(t.tab || "")].filter(Boolean).join(" · ")}</div>
+        <div class="t-trim" title="Recortar antes de descargar: solo se baja ese tramo. Vacío = canción completa">
+          <span>✂️ Recorte</span>
+          <input type="text" class="trim-start" data-id="${esc(t.id)}" placeholder="Inicio 0:00" value="${esc(t.trim_start || "")}" ${t.unavailable ? "disabled" : ""} aria-label="Inicio del recorte de ${esc(t.title)}">
+          <span>–</span>
+          <input type="text" class="trim-end" data-id="${esc(t.id)}" placeholder="Fin ${fmtDur(t.duration)}" value="${esc(t.trim_end || "")}" ${t.unavailable ? "disabled" : ""} aria-label="Fin del recorte de ${esc(t.title)}">
+        </div>
       </div>
       <div class="t-dur">${fmtDur(t.duration)}</div>
     </li>`;
@@ -113,12 +140,17 @@ $("#track-search").addEventListener("input", renderTrackList);
 function selectedItems() {
   const ids = new Set($$(".track-check:checked").map(cb => cb.dataset.id));
   // Una canción que un criterio dejó fuera, si se marca a mano, va forzada.
-  return currentPlaylist.items.filter(t => ids.has(t.id)).map(t => ({ ...t, force: !!(t.exists || t.in_range === false) }));
+  // Una con recorte también va forzada: es una versión distinta a la completa.
+  return currentPlaylist.items.filter(t => ids.has(t.id)).map(t => ({ ...t, force: !!(t.exists || t.in_range === false || trimOf(t)) }));
 }
 function updateSelCount() {
   const sel = selectedItems();
   $("#sel-count").textContent = sel.length;
-  const secs = sel.reduce((a, t) => a + (Number(t.duration) || 0), 0);
+  const secs = sel.reduce((a, t) => {
+    const tr = trimOf(t);
+    if (tr && !tr.invalid && tr.end !== null) return a + (tr.end - tr.start);
+    return a + (Number(t.duration) || 0);
+  }, 0);
   $("#sel-dur").textContent = sel.length ? fmtDur(secs) : "0:00";
   $("#btn-download").disabled = sel.length === 0;
   const boxes = $$(".track-check:not(:disabled):not(.is-skip)");
@@ -127,6 +159,22 @@ function updateSelCount() {
 }
 
 $("#track-list").addEventListener("change", updateSelCount);
+$("#track-list").addEventListener("input", (e) => {
+  const inp = e.target.closest(".trim-start, .trim-end");
+  if (!inp) return;
+  const item = currentPlaylist.items.find(t => t.id === inp.dataset.id);
+  if (!item) return;
+  if (inp.classList.contains("trim-start")) item.trim_start = inp.value;
+  else item.trim_end = inp.value;
+  const tr = trimOf(item);
+  inp.closest(".t-trim")?.classList.toggle("invalid", !!(tr && tr.invalid));
+  // Marcar la canción al escribir un recorte: es lo que el usuario quiere bajar.
+  if ((inp.value || "").trim()) {
+    const cb = $(`.track-check[data-id="${CSS.escape(inp.dataset.id)}"]`);
+    if (cb && !cb.disabled) cb.checked = true;
+  }
+  updateSelCount();
+});
 $("#check-all").addEventListener("change", (e) => {
   // «Seleccionar todo» no marca las que un criterio dejó fuera: esas se fuerzan a mano, una a una.
   $$(".track-check:not(:disabled):not(.is-skip)").forEach(cb => { cb.checked = e.target.checked; });
@@ -136,6 +184,8 @@ $("#check-all").addEventListener("change", (e) => {
 $("#btn-download").addEventListener("click", async () => {
   const items = selectedItems();
   if (!items.length) return;
+  const bad = items.find(t => { const tr = trimOf(t); return tr && tr.invalid; });
+  if (bad) { alert(`El recorte de «${bad.title}» no vale: el fin debe ser después del inicio (ej. 0:30 – 1:45).`); return; }
   const btn = $("#btn-download");
   btn.disabled = true;
   const original = btn.textContent;
