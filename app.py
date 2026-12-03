@@ -53,7 +53,8 @@ DEFAULT_DOWNLOAD_DIR = Path.home() / "Music" / "YouTube Music MP3"
 
 # Versión de la app: 1.0 = base · 1.1 = criterio «ya la tienes» · 1.2 = rango 1–7 min
 # 1.3 = actualización automática al iniciar · 1.4 = recorte por canción antes de descargar
-APP_VERSION = "1.4"
+# 1.5 = aviso claro para canales Topic / canales sin lista descargable
+APP_VERSION = "1.5"
 
 # Auto-actualización: al arrancar se mira la versión publicada en GitHub
 # (rama main de este mismo repo) y, si es mayor, se descargan los archivos
@@ -309,6 +310,48 @@ def is_youtube_url(url: str) -> bool:
     return any(host in u.lower() for host in YOUTUBE_HOST_HINTS)
 
 
+TOPIC_MESSAGE = (
+    "Este es un canal Topic de artista (los que YouTube Music crea solo, vía la "
+    "distribuidora): no tiene una lista de canciones descargable ni pestaña de "
+    "videos, por eso aquí no hay nada que descargar.\n"
+    "Lo que sí funciona: abre el álbum o sencillo en YouTube Music y pega su "
+    "enlace (playlist?list=…), pega una playlist normal, o pega el enlace de "
+    "una canción suelta (watch?v=…)."
+)
+CHANNEL_EMPTY_MESSAGE = (
+    "Ese enlace de canal no devolvió ninguna canción descargable (puede ser un "
+    "canal sin videos públicos o sin pestaña de videos).\n"
+    "Prueba con el enlace del álbum o de una playlist (playlist?list=…), o con "
+    "el de una canción suelta (watch?v=…)."
+)
+
+
+def is_channel_url(url: str) -> bool:
+    u = (url or "").lower()
+    return any(k in u for k in ("/channel/", "/@", "/c/", "/user/")) and "list=" not in u
+
+
+def is_topic_title(title: str) -> bool:
+    return (title or "").strip().lower().endswith("- topic")
+
+
+def empty_list_message(url: str, title: str) -> str:
+    """Mensaje claro cuando una URL válida devuelve 0 canciones."""
+    if is_topic_title(title):
+        return TOPIC_MESSAGE
+    if is_channel_url(url):
+        return CHANNEL_EMPTY_MESSAGE
+    return "La playlist está vacía o no es accesible (¿privada?)."
+
+
+def tab_error_message(msg: str):
+    """Traduce el error de yt-dlp de un canal sin esa pestaña, o None."""
+    low = (msg or "").lower()
+    if "does not have a" in low and "tab" in low:
+        return TOPIC_MESSAGE
+    return None
+
+
 def playlist_info(url: str):
     # --flat-playlist: solo metadata, sin descargar nada.
     # Sirve para playlists, canales, perfiles (@handle) y tabs (/videos, /shorts).
@@ -367,12 +410,15 @@ def playlist_info(url: str):
     else:
         kind = "playlist"
 
+    title_out = data.get("title") or data.get("channel") or "Playlist"
     return {
-        "title": data.get("title") or data.get("channel") or "Playlist",
+        "title": title_out,
         "uploader": data.get("uploader") or data.get("channel") or "",
         "count": len(items),
         "kind": kind,
         "items": items,
+        "is_topic": is_topic_title(title_out) or is_topic_title(data.get("channel") or ""),
+        "is_channel": is_channel_url(url),
     }
 
 
@@ -669,11 +715,16 @@ def api_playlist():
         return jsonify({"error": "No se pudo interpretar la respuesta de yt-dlp."}), 502
     except RuntimeError as exc:
         msg = str(exc)
+        tab_msg = tab_error_message(msg)
+        if tab_msg:
+            return jsonify({"error": tab_msg, "topic": True}), 400
         if "Sign in" in msg or "cookies" in msg.lower():
             msg += "\nLa playlist puede requerir inicio de sesión: exporta cookies.txt de tu navegador y usa el campo de cookies."
         return jsonify({"error": msg}), 502
     if not info["items"]:
-        return jsonify({"error": "La playlist está vacía o no es accesible (¿privada?)."}), 404
+        if info.get("is_topic"):
+            return jsonify({"error": TOPIC_MESSAGE, "topic": True}), 400
+        return jsonify({"error": empty_list_message(url, info.get("title") or "")}), 404
     # Criterio automático «ya la tienes»: marcar las canciones cuyo MP3 ya
     # está en la carpeta destino (subcarpeta con el nombre de la playlist).
     base_dir = (request.args.get("dir") or "").strip()
