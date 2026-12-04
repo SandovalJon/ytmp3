@@ -54,7 +54,8 @@ DEFAULT_DOWNLOAD_DIR = Path.home() / "Music" / "YouTube Music MP3"
 # Versión de la app: 1.0 = base · 1.1 = criterio «ya la tienes» · 1.2 = rango 1–7 min
 # 1.3 = actualización automática al iniciar · 1.4 = recorte por canción antes de descargar
 # 1.5 = aviso claro para canales Topic / canales sin lista descargable
-APP_VERSION = "1.5"
+# 1.6 = canal Topic sin lista: buscar todas las canciones del artista y listarlas
+APP_VERSION = "1.6"
 
 # Auto-actualización: al arrancar se mira la versión publicada en GitHub
 # (rama main de este mismo repo) y, si es mayor, se descargan los archivos
@@ -422,6 +423,62 @@ def playlist_info(url: str):
     }
 
 
+def artist_from_topic_title(title: str) -> str:
+    """«SawHellSilent Beats - Topic» -> «SawHellSilent Beats»."""
+    t = (title or "").strip()
+    if t.lower().endswith("- topic"):
+        t = t[: -len("- topic")].strip()
+    return t
+
+
+def search_artist_items(artist: str) -> list:
+    """Todas las canciones de un artista Topic, vía búsqueda de YouTube.
+
+    Los canales Topic no tienen lista propia ni pestaña de videos, pero sus
+    canciones sí aparecen en el buscador con el canal «<artista> - Topic».
+    Se filtra por ese canal exacto (comparación normalizada) para no colar
+    canciones de otros artistas, y se deduplica por id de video.
+    """
+    if not artist:
+        return []
+    query = f"ytsearchall:{artist}"
+    cmd = [sys.executable, "-m", "yt_dlp", "--flat-playlist", "-J", "--no-warnings", *JS_RUNTIME_ARGS, query]
+    proc = subprocess.run(
+        cmd, capture_output=True, text=True, encoding="utf-8",
+        errors="replace", timeout=240,
+    )
+    if proc.returncode != 0:
+        return []
+    data = json.loads(proc.stdout)
+    wanted = {title_key(artist), title_key(f"{artist} - Topic")}
+    items = []
+    seen = set()
+    for e in data.get("entries") or []:
+        if not e:
+            continue
+        uploader = e.get("uploader") or e.get("channel") or ""
+        if title_key(uploader) not in wanted:
+            continue
+        vid = e.get("id") or (e.get("url") or "").split("v=")[-1].split("&")[0]
+        if not vid or vid in seen:
+            continue
+        seen.add(vid)
+        raw_title = (e.get("title") or "").strip()
+        unavailable = (not raw_title) or raw_title.startswith(("[Private", "[Deleted"))
+        items.append({
+            "id": vid,
+            "title": raw_title or "(sin título)",
+            "uploader": uploader,
+            "duration": e.get("duration"),
+            "thumbnail": f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg",
+            "unavailable": unavailable,
+            "tab": "",
+        })
+    for i, it in enumerate(items, start=1):
+        it["index"] = i
+    return items
+
+
 def new_job(playlist_title: str, out_dir: str, total: int) -> dict:
     job = {
         "id": uuid.uuid4().hex[:10],
@@ -722,9 +779,29 @@ def api_playlist():
             msg += "\nLa playlist puede requerir inicio de sesión: exporta cookies.txt de tu navegador y usa el campo de cookies."
         return jsonify({"error": msg}), 502
     if not info["items"]:
-        if info.get("is_topic"):
-            return jsonify({"error": TOPIC_MESSAGE, "topic": True}), 400
-        return jsonify({"error": empty_list_message(url, info.get("title") or "")}), 404
+        # Canal Topic / de artista sin lista propia: armar la lista buscando
+        # todas las canciones del artista (filtradas por su canal Topic).
+        if info.get("is_topic") or info.get("is_channel"):
+            artist = artist_from_topic_title(info.get("title") or "")
+            found = []
+            if artist and artist.lower() not in ("playlist", "channel", "canal"):
+                try:
+                    found = search_artist_items(artist)
+                except Exception:
+                    found = []
+            if found:
+                info["items"] = found
+                info["title"] = artist
+                info["count"] = len(found)
+                info["kind"] = "artista-topic"
+                info["note"] = (f"Canal Topic sin lista propia: {len(found)} canciones "
+                                f"de {artist} encontradas por búsqueda, todas de una.")
+            elif info.get("is_topic"):
+                return jsonify({"error": TOPIC_MESSAGE, "topic": True}), 400
+            else:
+                return jsonify({"error": empty_list_message(url, info.get("title") or "")}), 404
+        else:
+            return jsonify({"error": empty_list_message(url, info.get("title") or "")}), 404
     # Criterio automático «ya la tienes»: marcar las canciones cuyo MP3 ya
     # está en la carpeta destino (subcarpeta con el nombre de la playlist).
     base_dir = (request.args.get("dir") or "").strip()
