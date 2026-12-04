@@ -79,7 +79,7 @@ const fmtMins = (secs) => {
 function renderPlaylist(data) {
   currentPlaylist = { title: data.title || "Playlist", items: data.items || [], durMin: data.dur_min, durMax: data.dur_max };
   $("#playlist-title").textContent = currentPlaylist.title;
-  const kindLabel = data.kind === "canal" ? "canal/perfil" : data.kind === "artista-topic" ? "artista (Topic)" : "playlist";
+  const kindLabel = data.kind === "canal" ? "canal/perfil" : data.kind === "artista-topic" ? "artista (Topic)" : data.kind === "artista-discografia" ? "artista (discografía)" : "playlist";
   $("#playlist-meta").textContent = [data.note || "", data.uploader, `${data.count} ${kindLabel === "canal/perfil" ? "videos" : "canciones"}`, data.existing_count ? `${data.existing_count} ya en tu carpeta` : "", data.out_count ? `${data.out_count} fuera de ${fmtMins(data.dur_min)}–${fmtMins(data.dur_max)} min` : ""].filter(Boolean).join(" · ");
 
   // Filtro de Shorts: visible solo si hay pestaña de Shorts; por defecto, fuera.

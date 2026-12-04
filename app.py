@@ -55,7 +55,9 @@ DEFAULT_DOWNLOAD_DIR = Path.home() / "Music" / "YouTube Music MP3"
 # 1.3 = actualización automática al iniciar · 1.4 = recorte por canción antes de descargar
 # 1.5 = aviso claro para canales Topic / canales sin lista descargable
 # 1.6 = canal Topic sin lista: buscar todas las canciones del artista y listarlas
-APP_VERSION = "1.6"
+# 1.7 = sin tope de 20: la lista sale de la discografía oficial del artista
+#       (Innertube de YouTube Music); el buscador de la 1.6 queda de respaldo
+APP_VERSION = "1.7"
 
 # Auto-actualización: al arrancar se mira la versión publicada en GitHub
 # (rama main de este mismo repo) y, si es mayor, se descargan los archivos
@@ -479,6 +481,157 @@ def search_artist_items(artist: str) -> list:
     return items
 
 
+# --- Discografía oficial del artista (sin el tope de 20 del buscador) ---
+# Se usa la API interna (Innertube) del cliente web de YouTube Music, solo
+# con la librería estándar. La clave es la pública del cliente WEB_REMIX,
+# la misma que viaja en la página de music.youtube.com.
+YTMUSIC_API_KEY = "AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30"
+YTMUSIC_CTX = {"context": {"client": {"clientName": "WEB_REMIX",
+                                      "clientVersion": "1.20241127.01.00",
+                                      "hl": "en", "gl": "US"}}}
+
+
+def _ytm_browse(payload_extra: dict):
+    payload = dict(YTMUSIC_CTX)
+    payload.update(payload_extra)
+    req = urllib.request.Request(
+        f"https://music.youtube.com/youtubei/v1/browse?key={YTMUSIC_API_KEY}",
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0",
+                 "Origin": "https://music.youtube.com"},
+    )
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def _find_values(obj, key: str, out: list):
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k == key:
+                out.append(v)
+            _find_values(v, key, out)
+    elif isinstance(obj, list):
+        for v in obj:
+            _find_values(v, key, out)
+
+
+def _continuation_token(data) -> str | None:
+    toks = []
+    _find_values(data, "nextContinuationData", toks)
+    for t in toks:
+        if isinstance(t, dict) and t.get("continuation"):
+            return t["continuation"]
+    rends = []
+    _find_values(data, "continuationItemRenderer", rends)
+    for r in rends:
+        try:
+            tok = r["continuationEndpoint"]["continuationCommand"]["token"]
+            if tok:
+                return tok
+        except (KeyError, TypeError):
+            continue
+    return None
+
+
+def extract_channel_id(url: str) -> str | None:
+    m = re.search(r"(UC[0-9A-Za-z_-]{22})", url or "")
+    return m.group(1) if m else None
+
+
+def discography_release_ids(channel_id: str) -> list:
+    """IDs de lanzamientos (MPRE…) de la discografía oficial del artista."""
+    artist_page = _ytm_browse({"browseId": channel_id})
+    # El botón «ver discografía» de la página del artista: MPAD<canal> + params
+    endpoints = []
+    _find_values(artist_page, "browseEndpoint", endpoints)
+    mpad_id = f"MPAD{channel_id}"
+    params = None
+    for ep in endpoints:
+        if isinstance(ep, dict) and ep.get("browseId") == mpad_id and ep.get("params"):
+            params = ep["params"]
+            break
+    if params is None:
+        return []
+    releases = []
+    seen = set()
+
+    def collect(data):
+        bids = []
+        _find_values(data, "browseId", bids)
+        for b in bids:
+            if isinstance(b, str) and b.startswith("MPRE") and b not in seen:
+                seen.add(b)
+                releases.append(b)
+
+    data = _ytm_browse({"browseId": mpad_id, "params": params})
+    collect(data)
+    # Seguir continuaciones por si la discografía es muy larga
+    for _ in range(10):
+        tok = _continuation_token(data)
+        if not tok:
+            break
+        data = _ytm_browse({"continuation": tok})
+        before = len(releases)
+        collect(data)
+        if len(releases) == before and not _continuation_token(data):
+            break
+    return releases
+
+
+def _release_playlist_id(mpre: str) -> str | None:
+    data = _ytm_browse({"browseId": mpre})
+    pids = []
+    _find_values(data, "playlistId", pids)
+    for p in pids:
+        if isinstance(p, str) and p.startswith("OLAK"):
+            return p
+    return None
+
+
+def discography_items(channel_id: str):
+    """(items, n_lanzamientos): todas las pistas de la discografía oficial.
+
+    Sin el tope de 20 del buscador: cada lanzamiento aporta su playlist
+    completa y las pistas se juntan sin duplicadas, en orden de lanzamiento.
+    """
+    releases = discography_release_ids(channel_id)
+    if not releases:
+        return [], 0
+
+    def olak_of(mpre):
+        try:
+            return _release_playlist_id(mpre)
+        except Exception:
+            return None
+
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        olaks = list(ex.map(olak_of, releases))
+
+    def tracks_of(olak):
+        if not olak:
+            return []
+        try:
+            info = playlist_info(f"https://music.youtube.com/playlist?list={olak}")
+            return info.get("items") or []
+        except Exception:
+            return []
+
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        per_release = list(ex.map(tracks_of, olaks))
+
+    items = []
+    seen = set()
+    for tracks in per_release:
+        for it in tracks:
+            vid = it.get("id")
+            if vid and vid not in seen:
+                seen.add(vid)
+                items.append(it)
+    for i, it in enumerate(items, start=1):
+        it["index"] = i
+    return items, len(releases)
+
+
 def new_job(playlist_title: str, out_dir: str, total: int) -> dict:
     job = {
         "id": uuid.uuid4().hex[:10],
@@ -784,7 +937,16 @@ def api_playlist():
         if info.get("is_topic") or info.get("is_channel"):
             artist = artist_from_topic_title(info.get("title") or "")
             found = []
-            if artist and artist.lower() not in ("playlist", "channel", "canal"):
+            n_releases = 0
+            # Vía principal (v1.7, sin tope): la discografía oficial del artista
+            channel_id = extract_channel_id(url)
+            if channel_id:
+                try:
+                    found, n_releases = discography_items(channel_id)
+                except Exception:
+                    found, n_releases = [], 0
+            # Respaldo (v1.6): búsqueda por nombre, filtrada por el canal Topic
+            if not found and artist and artist.lower() not in ("playlist", "channel", "canal"):
                 try:
                     found = search_artist_items(artist)
                 except Exception:
@@ -793,9 +955,15 @@ def api_playlist():
                 info["items"] = found
                 info["title"] = artist
                 info["count"] = len(found)
-                info["kind"] = "artista-topic"
-                info["note"] = (f"Canal Topic sin lista propia: {len(found)} canciones "
-                                f"de {artist} encontradas por búsqueda, todas de una.")
+                if n_releases:
+                    info["kind"] = "artista-discografia"
+                    info["note"] = (f"Canal Topic sin lista propia: {len(found)} canciones "
+                                    f"de {artist} desde su discografía oficial "
+                                    f"({n_releases} lanzamientos), sin tope, todas de una.")
+                else:
+                    info["kind"] = "artista-topic"
+                    info["note"] = (f"Canal Topic sin lista propia: {len(found)} canciones "
+                                    f"de {artist} encontradas por búsqueda, todas de una.")
             elif info.get("is_topic"):
                 return jsonify({"error": TOPIC_MESSAGE, "topic": True}), 400
             else:
