@@ -57,7 +57,7 @@ DEFAULT_DOWNLOAD_DIR = Path.home() / "Music" / "YouTube Music MP3"
 # 1.6 = canal Topic sin lista: buscar todas las canciones del artista y listarlas
 # 1.7 = sin tope de 20: la lista sale de la discografía oficial del artista
 #       (Innertube de YouTube Music); el buscador de la 1.6 queda de respaldo
-APP_VERSION = "1.7"
+APP_VERSION = "1.8"
 
 # Auto-actualización: al arrancar se mira la versión publicada en GitHub
 # (rama main de este mismo repo) y, si es mayor, se descargan los archivos
@@ -483,9 +483,32 @@ def search_artist_items(artist: str) -> list:
 
 # --- Discografía oficial del artista (sin el tope de 20 del buscador) ---
 # Se usa la API interna (Innertube) del cliente web de YouTube Music, solo
-# con la librería estándar. La clave es la pública del cliente WEB_REMIX,
-# la misma que viaja en la página de music.youtube.com.
-YTMUSIC_API_KEY = "AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30"
+# con la librería estándar. La clave pública del cliente WEB_REMIX NO se
+# guarda en el código: se lee en tiempo de ejecución desde la propia
+# página de music.youtube.com, que es donde viaja publicada, y se cachea.
+_YTMUSIC_API_KEY_CACHE = None
+
+
+def _ytmusic_api_key() -> str:
+    global _YTMUSIC_API_KEY_CACHE
+    if _YTMUSIC_API_KEY_CACHE:
+        return _YTMUSIC_API_KEY_CACHE
+    req = urllib.request.Request(
+        "https://music.youtube.com/",
+        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                               "AppleWebKit/537.36 (KHTML, like Gecko) "
+                               "Chrome/120.0 Safari/537.36",
+                 "Accept-Language": "en-US,en;q=0.9"},
+    )
+    with urllib.request.urlopen(req, timeout=60) as r:
+        html = r.read().decode("utf-8", "ignore")
+    m = re.search(r'"INNERTUBE_API_KEY"\s*:\s*"([^"]+)"', html)
+    if not m:
+        raise RuntimeError("No se pudo leer la clave pública de YouTube Music")
+    _YTMUSIC_API_KEY_CACHE = m.group(1)
+    return _YTMUSIC_API_KEY_CACHE
+
+
 YTMUSIC_CTX = {"context": {"client": {"clientName": "WEB_REMIX",
                                       "clientVersion": "1.20241127.01.00",
                                       "hl": "en", "gl": "US"}}}
@@ -495,7 +518,7 @@ def _ytm_browse(payload_extra: dict):
     payload = dict(YTMUSIC_CTX)
     payload.update(payload_extra)
     req = urllib.request.Request(
-        f"https://music.youtube.com/youtubei/v1/browse?key={YTMUSIC_API_KEY}",
+        f"https://music.youtube.com/youtubei/v1/browse?key={_ytmusic_api_key()}",
         data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0",
                  "Origin": "https://music.youtube.com"},
