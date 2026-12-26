@@ -1,5 +1,5 @@
 // YTMusic → MP3 · Service Worker de la página de presentación
-const CACHE = 'ytmp3-v1.2.0';
+const CACHE = 'ytmp3-v1.3.0';
 const ASSETS = [
   './',
   './index.html',
