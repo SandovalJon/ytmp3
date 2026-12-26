@@ -18,7 +18,7 @@
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎵</text></svg>">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon.svg">
-<script>const APP_VERSION = 'v1.2.0';</script>
+<script>const APP_VERSION = 'v1.3.0';</script>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -75,12 +75,15 @@
     <div class="feature"><div class="fi">✅</div><h3>Tú eliges qué bajar</h3><p>Selecciona canciones individuales; las eliminadas o privadas se desactivan solas.</p></div>
     <div class="feature"><div class="fi">⏸️</div><h3>Progreso y control</h3><p>Barra de progreso en vivo, registro detallado y cancelación en cualquier momento.</p></div>
     <div class="feature"><div class="fi">🔒</div><h3>100% local</h3><p>Corre en <code>127.0.0.1</code>. No hay cuentas, telemetría ni datos que salgan de tu PC.</p></div>
+    <div class="feature"><div class="fi">🔍</div><h3>Buscador interno</h3><p>¿Sin enlace a la mano? Escribe el artista o la canción en la app y elige de los resultados, sin salir a copiar URLs.</p></div>
+    <div class="feature"><div class="fi">📚</div><h3>Cola de listas</h3><p>Pega varias URL de una vez (una por línea): se cargan en orden y cada lista baja a su propia carpeta.</p></div>
+    <div class="feature"><div class="fi">📤</div><h3>Comparte a la app</h3><p>En Android: desde YouTube Music, Compartir → YTMusic → MP3, y la lista se carga sola.</p></div>
   </section>
 
   <section id="como-funciona" class="panel">
     <h2>Cómo funciona</h2>
     <ol class="steps">
-      <li><b>Pegas</b> la URL de la playlist de YouTube Music.</li>
+      <li><b>Pegas</b> la URL de la playlist de YouTube Music — o varias, en cola — o <b>buscas</b> por artista/canción en la misma app.</li>
       <li>La app <b>lee</b> la playlist con <code>yt-dlp</code> (solo metadatos) y te muestra las pistas.</li>
       <li><b>Seleccionas</b> calidad y canciones, y eliges la carpeta de destino.</li>
       <li><code>yt-dlp</code> descarga el mejor audio y <code>ffmpeg</code> lo <b>convierte a MP3</b> con portada y metadatos.</li>
@@ -151,7 +154,7 @@ python -m venv .venv
     <ol class="steps">
       <li>Descarga el APK desde <b>Releases</b> (pesa ~100 MB: incluye yt-dlp + ffmpeg).</li>
       <li>Tócalo para instalar; si es la primera vez, permite “Instalar apps desconocidas”.</li>
-      <li>Abre <b>YTMusic → MP3</b>, pega la URL y pulsa <b>Cargar playlist</b>.</li>
+      <li>Abre <b>YTMusic → MP3</b>, pega la URL (o varias, o busca) y pulsa <b>Cargar</b>. También puedes compartir el enlace desde YouTube Music directo a la app.</li>
       <li>La app se <b>auto-actualiza sola</b> desde Releases; el motor yt-dlp se actualiza aparte sin APK nuevo.</li>
     </ol>
     <p class="hint">Requiere Android 7.0+ (arm64 o arm de 32 bits). Uso personal, igual que la versión de PC.</p>
