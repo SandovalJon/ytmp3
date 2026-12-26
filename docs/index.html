@@ -16,6 +16,9 @@
 <meta name="twitter:description" content="Playlists de YouTube Music a MP3 hasta 320 kbps, 100% local.">
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"YTMusic → MP3","applicationCategory":"MultimediaApplication","operatingSystem":["Windows","Android"],"offers":{"@type":"Offer","price":"0"},"description":"Descarga playlists de YouTube Music como MP3 hasta 320 kbps, 100% local."}</script>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎵</text></svg>">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.svg">
+<script>const APP_VERSION = 'v1.1.0';</script>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -87,24 +90,55 @@
 
   <section id="instalacion" class="panel">
     <h2>Instalación (Windows)</h2>
-    <p class="muted">Requiere Python 3.11+ y conexión a Internet. Eso es todo.</p>
-    <div class="code-wrap">
-      <button class="copy-btn" type="button" data-copy="install">Copiar</button>
-    <pre class="code" id="code-install"><code><span class="c"># 1) Clona el repositorio</span>
-git clone https://github.com/SandovalJon/ytmp3.git
-cd ytmp3
+    <p class="muted">Son cuatro pasos y solo se hacen una vez. Después, la app arranca con doble clic.</p>
 
-<span class="c"># 2) Crea el entorno virtual e instala dependencias</span>
-python -m venv .venv
-.venv\Scripts\python.exe -m pip install yt-dlp flask imageio-ffmpeg
+    <h3 class="step-title">Antes de empezar necesitas</h3>
+    <ul class="req-list">
+      <li><b>Windows 10 u 11</b></li>
+      <li><b>Python 3.11 o más nuevo</b> — al instalarlo, marca la casilla <b>“Add python.exe to PATH”</b>; sin eso, los comandos no funcionan.</li>
+      <li><b>Conexión a Internet</b> (para descargar las dependencias y la música).</li>
+    </ul>
 
-<span class="c"># 3) (Opcional, recomendado) Deno para algunos formatos de YouTube</span>
-winget install --id DenoLand.Deno -e --scope user
-
-<span class="c"># 4) Arranca la app y abre el navegador</span>
-.venv\Scripts\python.exe app.py</code></pre>
+    <h3 class="step-title">Paso 1 · Descarga el proyecto</h3>
+    <div class="opt-grid">
+      <div class="opt">
+        <b>Sin Git (lo más fácil)</b>
+        <p class="muted">Descarga el ZIP y descomprímelo donde quieras.</p>
+        <p><a class="btn ghost small" href="https://github.com/SandovalJon/ytmp3/archive/refs/heads/main.zip">Descargar ZIP</a></p>
+      </div>
+      <div class="opt">
+        <b>Con Git</b>
+        <div class="code-wrap">
+          <button class="copy-btn" type="button" data-copy="code-clone">Copiar</button>
+          <pre class="code" id="code-clone"><code>git clone https://github.com/SandovalJon/ytmp3.git</code></pre>
+        </div>
+      </div>
     </div>
-    <p class="hint">O simplemente haz doble clic en <code>Iniciar.cmd</code>. La app se abre en <code>http://127.0.0.1:5088</code>.</p>
+
+    <h3 class="step-title">Paso 2 · Prepara el entorno (una sola vez)</h3>
+    <p class="muted">Abre una terminal dentro de la carpeta <code>ytmp3</code> y pega esto:</p>
+    <div class="code-wrap">
+      <button class="copy-btn" type="button" data-copy="code-setup">Copiar</button>
+      <pre class="code" id="code-setup"><code>cd ytmp3
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install yt-dlp flask imageio-ffmpeg</code></pre>
+    </div>
+
+    <h3 class="step-title">Paso 3 · Deno (opcional, recomendado)</h3>
+    <p class="muted">Algunos formatos de YouTube lo necesitan. Instálalo y después <b>cierra y reabre la terminal</b>.</p>
+    <div class="code-wrap">
+      <button class="copy-btn" type="button" data-copy="code-deno">Copiar</button>
+      <pre class="code" id="code-deno"><code>winget install --id DenoLand.Deno -e --scope user</code></pre>
+    </div>
+
+    <h3 class="step-title">Paso 4 · Arranca la app</h3>
+    <p>Haz <b>doble clic en <code>Iniciar.cmd</code></b>: el navegador se abre solo en <code>http://127.0.0.1:5088</code>.</p>
+    <p class="muted">O, desde la terminal:</p>
+    <div class="code-wrap">
+      <button class="copy-btn" type="button" data-copy="code-run">Copiar</button>
+      <pre class="code" id="code-run"><code>.venv\Scripts\python.exe app.py</code></pre>
+    </div>
+    <p class="hint">No cierres la ventana negra (la consola) mientras la app esté abierta o descargando: es el motor. Para detener la app, ciérrala.</p>
   </section>
 
   <section id="android" class="panel">
@@ -163,7 +197,7 @@ winget install --id DenoLand.Deno -e --scope user
 
 <footer>
   <div class="wrap">
-    <p><b>YTMusic → MP3</b> · Código abierto en <a href="https://github.com/SandovalJon/ytmp3" target="_blank" rel="noopener">github.com/SandovalJon/ytmp3</a></p>
+    <p><b>YTMusic → MP3</b> <span class="ver-pill">v1.1.0</span> · Código abierto en <a href="https://github.com/SandovalJon/ytmp3" target="_blank" rel="noopener">github.com/SandovalJon/ytmp3</a></p>
     <p class="muted">Uso personal y local · Respeta los Términos de Servicio de YouTube y los derechos de autor · No afiliado a YouTube ni a Google</p>
   </div>
 </footer>
@@ -171,8 +205,7 @@ winget install --id DenoLand.Deno -e --scope user
 <script>
 document.querySelectorAll("[data-copy]").forEach(btn => {
   btn.addEventListener("click", async () => {
-    const id = btn.dataset.copy === "install" ? "code-install" : btn.dataset.copy;
-    const el = document.getElementById(id);
+    const el = document.getElementById(btn.dataset.copy);
     if (!el) return;
     const original = btn.textContent;
     try {
@@ -196,6 +229,13 @@ document.querySelectorAll("[data-copy]").forEach(btn => {
     if (dl && apk) dl.href = apk.browser_download_url;
   } catch {}
 })();
+
+// PWA: registra el Service Worker para que la página se pueda instalar.
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("sw.js").catch(() => {});
+  });
+}
 </script>
 
 </body>
