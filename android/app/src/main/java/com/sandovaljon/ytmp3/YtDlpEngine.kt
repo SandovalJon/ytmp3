@@ -212,6 +212,39 @@ object YtDlpEngine {
         return items.mapIndexed { idx, t -> t.copy(index = idx + 1) }
     }
 
+    /**
+     * Buscador interno (v1.9, paridad con /api/search de la app de PC):
+     * hasta 30 resultados de YouTube para un texto libre, sin filtrar por
+     * canal y deduplicados por id de video.
+     */
+    @Throws(Exception::class)
+    fun searchItems(query: String, cookiesFile: File?): List<Track> {
+        val q = query.trim()
+        if (q.isEmpty()) return emptyList()
+        val request = YoutubeDLRequest("ytsearch30:$q")
+            .addOption("--flat-playlist")
+            .addOption("-J")
+            .addOption("--no-warnings")
+        if (cookiesFile != null && cookiesFile.isFile) {
+            request.addOption("--cookies", cookiesFile.absolutePath)
+        }
+        val response = YoutubeDL.getInstance().execute(request)
+        if (response.exitCode != 0) {
+            throw RuntimeException(response.err.ifBlank { "yt-dlp devolvió un error." })
+        }
+        val data = JSONObject(response.out)
+        val entries = data.optJSONArray("entries") ?: return emptyList()
+        val items = ArrayList<Track>()
+        val seen = HashSet<String>()
+        for (i in 0 until entries.length()) {
+            val e = entries.optJSONObject(i) ?: continue
+            val track = trackFromJson(e, items.size + 1, "") ?: continue
+            if (!seen.add(track.id)) continue
+            items.add(track)
+        }
+        return items.mapIndexed { idx, t -> t.copy(index = idx + 1) }
+    }
+
     /** Aplana entries: si un elemento trae sus propios entries es una
      *  pestaña (Videos / Shorts) o sub-playlist; se recorre en profundidad. */
     private fun collectEntries(entries: org.json.JSONArray, tabName: String, out: ArrayList<Track>) {

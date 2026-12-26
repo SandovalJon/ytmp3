@@ -195,6 +195,164 @@ object DownloadManager {
         }
     }
 
+    /**
+     * Resuelve UNA URL a su lista final (v1.9): lee la playlist y, si es un
+     * canal Topic/de artista sin lista propia, la arma desde la discografía
+     * oficial o por búsqueda (flujo de /api/playlist en app.py v1.6–v1.7).
+     * Lanza RuntimeException con el mensaje para el usuario si no hay lista.
+     */
+    private suspend fun resolveList(cleanUrl: String): PlaylistInfo {
+        var info = YtDlpEngine.loadPlaylist(cleanUrl, cookiesFile)
+        if (info.items.isEmpty()) {
+            if (info.isTopic || info.isChannel) {
+                val artist = YtDlpEngine.artistFromTopicTitle(info.title)
+                var found: List<Track> = emptyList()
+                var nReleases = 0
+                val channelId = YtmDiscography.extractChannelId(cleanUrl)
+                if (channelId != null) {
+                    try {
+                        val (disco, n) = YtmDiscography.discographyItems(channelId, cookiesFile)
+                        found = disco
+                        nReleases = n
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Discografía no disponible, se cae a búsqueda", e)
+                    }
+                }
+                if (found.isEmpty() && artist.isNotBlank() &&
+                    artist.lowercase() !in listOf("playlist", "channel", "canal")
+                ) {
+                    try {
+                        found = YtDlpEngine.searchArtistItems(artist, cookiesFile)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Búsqueda del artista sin resultados", e)
+                    }
+                }
+                if (found.isNotEmpty()) {
+                    info = info.copy(
+                        title = artist,
+                        items = found,
+                        kind = if (nReleases > 0) "artista-discografia" else "artista-topic",
+                        note = if (nReleases > 0) {
+                            "Canal Topic sin lista propia: ${found.size} canciones de " +
+                                "$artist desde su discografía oficial " +
+                                "($nReleases lanzamientos), sin tope, todas de una."
+                        } else {
+                            "Canal Topic sin lista propia: ${found.size} canciones de " +
+                                "$artist encontradas por búsqueda, todas de una."
+                        }
+                    )
+                } else if (info.isTopic) {
+                    throw RuntimeException(YtDlpEngine.TOPIC_MESSAGE)
+                } else {
+                    throw RuntimeException(YtDlpEngine.emptyListMessage(cleanUrl, info.title))
+                }
+            } else {
+                throw RuntimeException(YtDlpEngine.emptyListMessage(cleanUrl, info.title))
+            }
+        }
+        return info
+    }
+
+    /** Buscador interno (v1.9): texto libre -> lista de resultados. */
+    fun loadSearch(context: Context, query: String) {
+        val q = query.trim()
+        if (q.isEmpty()) return
+        scope.launch {
+            _state.update { it.copy(loadingPlaylist = true, loadError = null, loadNote = null) }
+            try {
+                val items = YtDlpEngine.searchItems(q, cookiesFile)
+                if (items.isEmpty()) {
+                    throw RuntimeException("Sin resultados para «$q».")
+                }
+                val info = PlaylistInfo(
+                    title = "Búsqueda · $q",
+                    uploader = "",
+                    items = items,
+                    kind = "busqueda"
+                )
+                val marked = applyCriteria(context, info).map { it.copy(listTitle = info.title) }
+                _state.update {
+                    it.copy(
+                        loadingPlaylist = false,
+                        playlistTitle = info.title,
+                        playlistUploader = "",
+                        tracks = marked,
+                        existingCount = marked.count { t -> t.exists },
+                        outCount = marked.count { t -> !t.inRange && !t.unavailable },
+                        listFilter = FILTER_ALL,
+                        searchQuery = "",
+                        outDirDisplay = "Music/YouTube Music MP3/${sanitizeFilename(info.title)}"
+                    )
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Error en la búsqueda", e)
+                _state.update {
+                    it.copy(loadingPlaylist = false, loadError = e.message ?: "No se pudo buscar.")
+                }
+            }
+        }
+    }
+
+    /** Cola de varias URLs (v1.9): se resuelven en orden y se juntan en una
+     *  sola vista; cada canción conserva su lista de origen y baja a su
+     *  carpeta. Las que fallen se anotan en la nota, sin tumbar la cola. */
+    fun loadQueue(context: Context, urls: List<String>) {
+        val clean = urls.map { it.trim() }.filter { isYoutubeUrl(it) }.distinct()
+        if (clean.isEmpty()) return
+        if (clean.size == 1) {
+            loadPlaylist(context, clean[0])
+            return
+        }
+        scope.launch {
+            _state.update { it.copy(loadingPlaylist = true, loadError = null, loadNote = null) }
+            val all = ArrayList<Track>()
+            val titles = ArrayList<String>()
+            val errors = ArrayList<String>()
+            var existing = 0
+            var out = 0
+            for (u in clean) {
+                try {
+                    val info = resolveList(u)
+                    val marked = applyCriteria(context, info)
+                        .map { it.copy(listTitle = info.title) }
+                    all.addAll(marked)
+                    titles.add(info.title)
+                    existing += marked.count { t -> t.exists }
+                    out += marked.count { t -> !t.inRange && !t.unavailable }
+                } catch (e: Exception) {
+                    errors.add(e.message ?: u)
+                }
+            }
+            if (all.isEmpty()) {
+                _state.update {
+                    it.copy(
+                        loadingPlaylist = false,
+                        loadError = errors.firstOrNull() ?: "No se pudo cargar ninguna lista."
+                    )
+                }
+                return@launch
+            }
+            val note = buildString {
+                append("${titles.size} listas en cola")
+                if (errors.isNotEmpty()) append(" · ${errors.size} con error: ${errors.first()}")
+            }
+            _state.update {
+                it.copy(
+                    loadingPlaylist = false,
+                    loadNote = note,
+                    playlistTitle = "Cola · ${titles.size} listas",
+                    playlistUploader = "",
+                    tracks = all,
+                    existingCount = existing,
+                    outCount = out,
+                    listFilter = FILTER_NO_SHORTS,
+                    searchQuery = "",
+                    outDirDisplay = "Music/YouTube Music MP3/ (una carpeta por lista)"
+                )
+            }
+        }
+    }
+
     fun loadPlaylist(context: Context, url: String) {
         val cleanUrl = url.trim()
         if (!isYoutubeUrl(cleanUrl)) {
@@ -204,64 +362,8 @@ object DownloadManager {
         scope.launch {
             _state.update { it.copy(loadingPlaylist = true, loadError = null, loadNote = null) }
             try {
-                var info = YtDlpEngine.loadPlaylist(cleanUrl, cookiesFile)
-                if (info.items.isEmpty()) {
-                    // Canal Topic / de artista sin lista propia: armar la
-                    // lista desde su discografía o por búsqueda, como hace
-                    // /api/playlist en app.py (v1.6–v1.7).
-                    if (info.isTopic || info.isChannel) {
-                        val artist = YtDlpEngine.artistFromTopicTitle(info.title)
-                        var found: List<Track> = emptyList()
-                        var nReleases = 0
-                        // Vía principal (v1.7, sin tope): discografía oficial.
-                        val channelId = YtmDiscography.extractChannelId(cleanUrl)
-                        if (channelId != null) {
-                            try {
-                                val (disco, n) = YtmDiscography.discographyItems(channelId, cookiesFile)
-                                found = disco
-                                nReleases = n
-                            } catch (e: Exception) {
-                                Log.w(TAG, "Discografía no disponible, se cae a búsqueda", e)
-                            }
-                        }
-                        // Respaldo (v1.6): búsqueda filtrada por el canal Topic.
-                        if (found.isEmpty() && artist.isNotBlank() &&
-                            artist.lowercase() !in listOf("playlist", "channel", "canal")
-                        ) {
-                            try {
-                                found = YtDlpEngine.searchArtistItems(artist, cookiesFile)
-                            } catch (e: Exception) {
-                                Log.w(TAG, "Búsqueda del artista sin resultados", e)
-                            }
-                        }
-                        if (found.isNotEmpty()) {
-                            info = info.copy(
-                                title = artist,
-                                items = found,
-                                kind = if (nReleases > 0) "artista-discografia" else "artista-topic",
-                                note = if (nReleases > 0) {
-                                    "Canal Topic sin lista propia: ${found.size} canciones de " +
-                                        "$artist desde su discografía oficial " +
-                                        "($nReleases lanzamientos), sin tope, todas de una."
-                                } else {
-                                    "Canal Topic sin lista propia: ${found.size} canciones de " +
-                                        "$artist encontradas por búsqueda, todas de una."
-                                }
-                            )
-                        } else if (info.isTopic) {
-                            throw RuntimeException(YtDlpEngine.TOPIC_MESSAGE)
-                        } else {
-                            throw RuntimeException(
-                                YtDlpEngine.emptyListMessage(cleanUrl, info.title)
-                            )
-                        }
-                    } else {
-                        throw RuntimeException(
-                            YtDlpEngine.emptyListMessage(cleanUrl, info.title)
-                        )
-                    }
-                }
-                val marked = applyCriteria(context, info)
+                val info = resolveList(cleanUrl)
+                val marked = applyCriteria(context, info).map { it.copy(listTitle = info.title) }
                 _state.update {
                     it.copy(
                         loadingPlaylist = false,
@@ -421,9 +523,17 @@ object DownloadManager {
         // Criterios automáticos, segunda verificación como en la web: lo
         // que ya esté en la carpeta no se descarga otra vez, y solo entran
         // las del rango de duración (salvo las forzadas a mano).
-        val existingKeys = ConcurrentHashMap.newKeySet<String>().apply {
-            addAll(existingTitleKeys(context, folderName))
+        // En la cola (v1.9) cada canción se verifica contra SU carpeta.
+        val keysByFolder = ConcurrentHashMap<String, MutableSet<String>>()
+        fun existingKeysFor(track: Track): MutableSet<String> {
+            val folder = sanitizeFilename(track.listTitle.ifBlank { playlistTitle })
+            return keysByFolder.computeIfAbsent(folder) {
+                ConcurrentHashMap.newKeySet<String>().apply { addAll(existingTitleKeys(context, it)) }
+            }
         }
+        val existingKeys = existingKeysFor(
+            selected.firstOrNull() ?: return
+        )
         if (existingKeys.isNotEmpty()) {
             log("${existingKeys.size} MP3 ya están en la carpeta: se saltan salvo las forzadas")
         }
@@ -452,7 +562,7 @@ object DownloadManager {
             // canción: el tramo pedido casi nunca coincide con el MP3 entero.
             val trim = normalizeTrim(track)
             val hasTrim = trim != null
-            if (!track.forced && !hasTrim && titleKey(track.title) in existingKeys) {
+            if (!track.forced && !hasTrim && titleKey(track.title) in existingKeysFor(track)) {
                 log("Ya la tienes, saltada: ${track.title}")
                 setTrackStatus(track.id, "saltada")
                 return
@@ -492,7 +602,11 @@ object DownloadManager {
                     if (file == null || !file.exists()) {
                         throw RuntimeException("No se generó el archivo MP3.")
                     }
-                    publishToMusic(context, file, folderName, track)
+                    publishToMusic(
+                        context, file,
+                        sanitizeFilename(track.listTitle.ifBlank { playlistTitle }),
+                        track
+                    )
                     file.delete()
                 }
 
