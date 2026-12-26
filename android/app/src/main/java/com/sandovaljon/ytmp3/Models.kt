@@ -12,6 +12,9 @@ data class Track(
     val selected: Boolean = !unavailable,
     val status: String = "pendiente", // pendiente | descargando | ok | error | cancelado | saltada
     val tab: String = "", // pestaña de origen en canales (Videos / Shorts); vacío en playlists
+    // Lista de origen en la cola (v1.9): cada canción baja a la carpeta de
+    // SU lista, aunque la vista mezcle varias. Vacío = la lista actual.
+    val listTitle: String = "",
     // Recorte por canción (PC v1.4): texto tal como lo escribe el usuario
     // («0:30», «90», «1:02:03»); vacío = canción completa.
     val trimStart: String = "",

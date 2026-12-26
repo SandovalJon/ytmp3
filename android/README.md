@@ -56,8 +56,12 @@ escriben directamente en esa ruta pública.
 
 ## Versión
 
-**1.8** (versionCode 11, `com.sandovaljon.ytmp3`). La numeración de Android se unifica con la app de PC: ambas son la 1.8.
+**1.9** (versionCode 12, `com.sandovaljon.ytmp3`). La numeración de Android se unifica con la app de PC: ambas son la 1.9.
 
+- 1.9: pack flujo, en paridad con la app de PC 1.9:
+  - **Buscador interno**: el campo acepta texto libre (artista o canción) y trae hasta 30 resultados para elegir, sin salir a copiar enlaces.
+  - **Cola de varias URLs**: pegas varias URL (una por línea) y se cargan en orden en una sola vista; cada canción baja a la carpeta de su lista.
+  - **Compartir desde YouTube/YouTube Music**: Compartir → YTMusic → MP3 prellena y carga la lista sola; abrir un enlace de YouTube con la app también.
 - 1.8: paridad completa con la app de PC v1.4–v1.8:
   - **Recorte por canción** (PC v1.4): botón «✂ recorte» en cada fila para fijar Inicio/Fin (`0:30`, `90`, `1:02:03`); se descarga solo ese tramo con `--download-sections` y el archivo sale como `NN - Título [recorte 0m30s-fin].mp3`. Con recorte, los criterios automáticos no saltan la canción.
   - **Avisos claros** para canales Topic y canales sin lista descargable (PC v1.5).

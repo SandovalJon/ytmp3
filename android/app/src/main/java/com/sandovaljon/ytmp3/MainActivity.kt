@@ -172,7 +172,16 @@ class MainActivity : AppCompatActivity() {
             ) {
                 requestReadAudio.launch(Manifest.permission.READ_MEDIA_AUDIO)
             }
-            DownloadManager.loadPlaylist(this, binding.etUrl.text.toString())
+            // v1.9: el campo admite una URL (lista), varias (cola) o texto
+            // libre (buscador interno).
+            val raw = binding.etUrl.text.toString()
+            val urls = extractUrls(raw)
+            when {
+                urls.size >= 2 -> DownloadManager.loadQueue(this, urls)
+                urls.size == 1 -> DownloadManager.loadPlaylist(this, urls[0])
+                raw.isNotBlank() -> DownloadManager.loadSearch(this, raw)
+                else -> DownloadManager.loadPlaylist(this, raw)
+            }
         }
         binding.btnCookies.setOnClickListener { pickCookies.launch("text/*") }
         binding.btnUpdateEngine.setOnClickListener {
@@ -217,10 +226,9 @@ class MainActivity : AppCompatActivity() {
         }
         binding.btnOpenFolder.setOnClickListener { openMusicFolder() }
 
-        // Si la app se abrió desde un enlace de YouTube, prellenar la URL.
-        if (intent?.action == Intent.ACTION_VIEW) {
-            intent.dataString?.let { binding.etUrl.setText(it) }
-        }
+        // Abrir un enlace de YouTube o compartirlo a la app (v1.9):
+        // se prellena el campo y la lista se carga sola.
+        handleIncomingIntent(intent)
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -230,6 +238,32 @@ class MainActivity : AppCompatActivity() {
 
         // Auto-chequeo silencioso al abrir (no molesta si no hay nada nuevo).
         checkForAppUpdate(manual = false)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    /** URLs dentro de un texto cualquiera (p. ej. el texto de Compartir). */
+    private fun extractUrls(text: String): List<String> =
+        Regex("https?://\\S+").findAll(text).map { it.value.trimEnd('.', ',', ')') }.toList()
+
+    /** Compartir/abrir con la app (v1.9): extrae las URL del intent y carga. */
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val text = when (intent.action) {
+            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
+            Intent.ACTION_VIEW -> intent.dataString
+            else -> null
+        } ?: return
+        val urls = extractUrls(text).filter { isYoutubeUrl(it) }
+        if (urls.isEmpty()) return
+        binding.etUrl.setText(urls.joinToString("\n"))
+        binding.etSearch.setText("")
+        if (urls.size >= 2) DownloadManager.loadQueue(this, urls)
+        else DownloadManager.loadPlaylist(this, urls[0])
     }
 
     /** Comprueba GitHub Releases; si manual=true avisa también cuando ya estás al día. */
