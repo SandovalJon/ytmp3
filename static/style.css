@@ -95,6 +95,23 @@ input:focus, select:focus, textarea:focus {
   font-size: .95rem;
   border-bottom: 1px solid var(--border);
 }
+.opts-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  align-items: center;
+  margin-top: 14px;
+}
+.opts-row select { width: auto; padding: 6px 8px; }
+.history-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 4px;
+  border-bottom: 1px solid var(--border);
+}
+.history-item:last-child { border-bottom: none; }
 .row { display: flex; gap: 10px; }
 .row input { flex: 1; }
 .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
