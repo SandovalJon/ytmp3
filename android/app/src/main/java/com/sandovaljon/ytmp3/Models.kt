@@ -53,7 +53,12 @@ data class UiState(
     val playlistTitle: String = "",
     val playlistUploader: String = "",
     val tracks: List<Track> = emptyList(),
-    val quality: String = "320K",
+    val quality: String = "320K", // formato (v2.0): 128K–320K = MP3, FLAC, WAV, ORIGINAL
+    // Opciones de conversión (v2.0), persistidas en preferencias.
+    val normalize: Boolean = false,
+    val cutSilence: Boolean = false,
+    val lyrics: Boolean = false,
+    val parallel: Int = 3,
     val listFilter: String = FILTER_NO_SHORTS,
     val searchQuery: String = "",
     val cookiesName: String? = null,
