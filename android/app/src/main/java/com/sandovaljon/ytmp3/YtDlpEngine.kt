@@ -5,6 +5,7 @@ import android.util.Log
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
@@ -212,6 +213,70 @@ object YtDlpEngine {
         return items.mapIndexed { idx, t -> t.copy(index = idx + 1) }
     }
 
+    // --- Letras (LRCLIB, v2.0): misma lógica que app.py ---
+
+    fun cleanSongTitle(title: String): String {
+        val t = Regex(
+            "\\s*[\\(\\[][^)\\]]*(official|video|audio|lyric|mv|hd|4k)[^)\\]]*[\\)\\]]",
+            RegexOption.IGNORE_CASE
+        ).replace(title, "")
+        return t.replace(Regex("\\s+"), " ").trim(' ', '-', '·')
+    }
+
+    fun cleanArtist(uploader: String): String {
+        val a = uploader.trim()
+        return if (a.lowercase().endsWith("- topic")) a.dropLast("- topic".length).trim() else a
+    }
+
+    /** Letra plana desde LRCLIB (sin clave), o null si no hay. */
+    fun fetchLyrics(title: String, artist: String, durationSec: Long?): String? {
+        fun ask(url: String): Any? {
+            val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+                setRequestProperty("User-Agent", "YTMusic-MP3/2.0 (Android)")
+                connectTimeout = 15000
+                readTimeout = 15000
+            }
+            val text = conn.inputStream.bufferedReader(Charsets.UTF_8).readText()
+            return if (text.trimStart().startsWith("[")) JSONArray(text) else JSONObject(text)
+        }
+
+        fun plain(entry: JSONObject?): String? {
+            if (entry == null || entry.optBoolean("instrumental")) return null
+            val p = entry.optString("plainLyrics").trim()
+            if (p.isNotEmpty()) return p
+            val s = entry.optString("syncedLyrics").trim()
+            if (s.isNotEmpty()) {
+                val lines = s.lines().map { it.replace(Regex("^\\[[^]]*]\\s*"), "").trim() }
+                    .filter { it.isNotEmpty() }
+                if (lines.isNotEmpty()) return lines.joinToString("\n")
+            }
+            return null
+        }
+
+        fun enc(v: String) = java.net.URLEncoder.encode(v, "UTF-8")
+        try {
+            if (artist.isNotBlank() && durationSec != null) {
+                val url = "https://lrclib.net/api/get?track_name=${enc(title)}" +
+                    "&artist_name=${enc(artist)}&duration=$durationSec"
+                val got = plain(ask(url) as? JSONObject)
+                if (got != null) return got
+            }
+        } catch (e: Exception) {
+            // Se cae a la búsqueda.
+        }
+        try {
+            val url = "https://lrclib.net/api/search?track_name=${enc(title)}&artist_name=${enc(artist)}"
+            val results = ask(url) as? JSONArray ?: return null
+            for (i in 0 until minOf(5, results.length())) {
+                val got = plain(results.optJSONObject(i))
+                if (got != null) return got
+            }
+        } catch (e: Exception) {
+            // Sin letra.
+        }
+        return null
+    }
+
     /**
      * Buscador interno (v1.9, paridad con /api/search de la app de PC):
      * hasta 30 resultados de YouTube para un texto libre, sin filtrar por
@@ -300,14 +365,39 @@ object YtDlpEngine {
         cookiesFile: File?,
         processId: String,
         onProgress: (Float) -> Unit,
-        embed: Boolean = true
+        embed: Boolean = true,
+        normalize: Boolean = false,
+        cutSilence: Boolean = false
     ): File? {
         val url = "https://www.youtube.com/watch?v=${track.id}"
         val request = YoutubeDLRequest(url)
             .addOption("-f", "bestaudio/best")
-            .addOption("-x")
-            .addOption("--audio-format", "mp3")
-            .addOption("--audio-quality", quality)
+        // Formato (v2.0, paridad con app.py): MP3 con calidad, FLAC/WAV
+        // sin pérdida u ORIGINAL sin convertir. Los filtros van con
+        // alcance «ExtractAudio» (con «ffmpeg» romperían metadatos/portada).
+        val fmt = quality.uppercase()
+        if (fmt != "ORIGINAL") {
+            request.addOption("-x")
+            when (fmt) {
+                "FLAC" -> request.addOption("--audio-format", "flac")
+                "WAV" -> request.addOption("--audio-format", "wav")
+                else -> {
+                    request.addOption("--audio-format", "mp3")
+                    request.addOption("--audio-quality", fmt)
+                }
+            }
+            val af = ArrayList<String>()
+            if (cutSilence) {
+                af.add("silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0.3")
+                af.add("areverse")
+                af.add("silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0.3")
+                af.add("areverse")
+            }
+            if (normalize) af.add("loudnorm=I=-14:TP=-1.5:LRA=11")
+            if (af.isNotEmpty()) {
+                request.addOption("--postprocessor-args", "ExtractAudio:-af " + af.joinToString(","))
+            }
+        }
         // Recorte (PC v1.4): --download-sections baja SOLO ese tramo y
         // --force-keyframes-at-cuts hace el corte exacto, no por keyframe.
         val trim = normalizeTrim(track)
@@ -346,9 +436,21 @@ object YtDlpEngine {
                 errText.ifBlank { "yt-dlp devolvió el código ${response.exitCode}." }
             )
         }
-        // El archivo resultante es "<NN> - <título>.mp3" dentro de tmpDir.
+        // El archivo resultante es «<NN> - <título>.<ext>» dentro de
+        // tmpDir; la extensión depende del formato elegido (v2.0).
+        val wantedExt = when (fmt) {
+            "FLAC" -> "flac"
+            "WAV" -> "wav"
+            "ORIGINAL" -> null
+            else -> "mp3"
+        }
+        val audioExts = setOf("mp3", "flac", "wav", "opus", "m4a", "webm", "ogg")
         return tmpDir.listFiles()
-            ?.filter { it.name.startsWith("%02d - ".format(position)) && it.extension.equals("mp3", true) }
+            ?.filter {
+                it.name.startsWith("%02d - ".format(position)) &&
+                    it.extension.lowercase() in audioExts &&
+                    (wantedExt == null || it.extension.equals(wantedExt, true))
+            }
             ?.maxByOrNull { it.lastModified() }
     }
 

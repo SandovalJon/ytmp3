@@ -1,8 +1,11 @@
 package com.sandovaljon.ytmp3
 
+import android.app.PendingIntent
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import android.media.MediaScannerConnection
 import android.os.Build
 import android.os.Environment
@@ -72,6 +75,10 @@ object DownloadManager {
     private const val PREFS = "ytmp3_prefs"
     private const val KEY_DUR_MIN = "dur_min_min"
     private const val KEY_DUR_MAX = "dur_max_min"
+    private const val KEY_NORMALIZE = "opt_normalize"
+    private const val KEY_CUT_SILENCE = "opt_cut_silence"
+    private const val KEY_LYRICS = "opt_lyrics"
+    private const val KEY_PARALLEL = "opt_parallel"
     const val DUR_MIN_DEFAULT = 1.0
     const val DUR_MAX_DEFAULT = 7.0
 
@@ -80,7 +87,41 @@ object DownloadManager {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val dmin = prefs.getFloat(KEY_DUR_MIN, DUR_MIN_DEFAULT.toFloat()).toDouble()
         val dmax = prefs.getFloat(KEY_DUR_MAX, DUR_MAX_DEFAULT.toFloat()).toDouble()
-        _state.update { it.copy(durMinMin = dmin, durMaxMin = dmax) }
+        _state.update {
+            it.copy(
+                durMinMin = dmin, durMaxMin = dmax,
+                normalize = prefs.getBoolean(KEY_NORMALIZE, false),
+                cutSilence = prefs.getBoolean(KEY_CUT_SILENCE, false),
+                lyrics = prefs.getBoolean(KEY_LYRICS, false),
+                parallel = prefs.getInt(KEY_PARALLEL, MAX_PARALLEL).coerceIn(1, 6)
+            )
+        }
+    }
+
+    /** Opciones de conversión (v2.0): se guardan y se aplican al bajar. */
+    fun setNormalize(context: Context, value: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_NORMALIZE, value).apply()
+        _state.update { it.copy(normalize = value) }
+    }
+
+    fun setCutSilence(context: Context, value: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_CUT_SILENCE, value).apply()
+        _state.update { it.copy(cutSilence = value) }
+    }
+
+    fun setLyrics(context: Context, value: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_LYRICS, value).apply()
+        _state.update { it.copy(lyrics = value) }
+    }
+
+    fun setParallel(context: Context, value: Int) {
+        val v = value.coerceIn(1, 6)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putInt(KEY_PARALLEL, v).apply()
+        _state.update { it.copy(parallel = v) }
     }
 
     /**
@@ -390,6 +431,32 @@ object DownloadManager {
         }
     }
 
+    /** Reintento desde el historial (v2.0): deja las fallidas como la
+     *  lista actual, listas para darle a Descargar. */
+    fun loadHistoryRetry(entry: HistoryEntry) {
+        if (entry.failedTracks.isEmpty()) return
+        val folders = entry.failedTracks.map { it.listTitle }.distinct()
+        _state.update {
+            it.copy(
+                loadError = null,
+                loadNote = "Reintento desde el historial: ${entry.failedTracks.size} " +
+                    "canciones de «${entry.title}»",
+                playlistTitle = entry.title,
+                playlistUploader = "",
+                tracks = entry.failedTracks,
+                existingCount = 0,
+                outCount = 0,
+                listFilter = FILTER_ALL,
+                searchQuery = "",
+                outDirDisplay = if (folders.size == 1 && folders[0].isNotBlank()) {
+                    "Music/YouTube Music MP3/${sanitizeFilename(folders[0])}"
+                } else {
+                    "Music/YouTube Music MP3/ (una carpeta por lista)"
+                }
+            )
+        }
+    }
+
     /** Guarda el recorte de una canción (PC v1.4): texto libre, vacío = completa. */
     fun setTrim(id: String, start: String, end: String) {
         _state.update {
@@ -597,10 +664,25 @@ object DownloadManager {
                             activePercents[track.id] = p
                             publishAggregate()
                         },
-                        embed = embed
+                        embed = embed,
+                        normalize = snapshot.normalize,
+                        cutSilence = snapshot.cutSilence
                     )
                     if (file == null || !file.exists()) {
-                        throw RuntimeException("No se generó el archivo MP3.")
+                        throw RuntimeException("No se generó el archivo de audio.")
+                    }
+                    // Letra incrustada (v2.0): solo MP3, marco USLT nativo.
+                    if (snapshot.lyrics && file.extension.equals("mp3", true)) {
+                        val lyr = YtDlpEngine.fetchLyrics(
+                            YtDlpEngine.cleanSongTitle(track.title),
+                            YtDlpEngine.cleanArtist(track.uploader),
+                            track.durationSec
+                        )
+                        if (lyr != null && LyricsEmbedder.embed(file, lyr)) {
+                            log("Letra incrustada: ${track.title}")
+                        } else if (lyr == null) {
+                            log("Sin letra encontrada en LRCLIB: ${track.title}")
+                        }
                     }
                     publishToMusic(
                         context, file,
@@ -669,7 +751,7 @@ object DownloadManager {
 
         try {
             coroutineScope {
-                val semaphore = Semaphore(MAX_PARALLEL)
+                val semaphore = Semaphore(snapshot.parallel.coerceIn(1, 6))
                 selected.map { track ->
                     async { semaphore.withPermit { downloadOne(track, track.index, selected.size) } }
                 }.awaitAll()
@@ -689,6 +771,46 @@ object DownloadManager {
                     jobFailed = failed, currentTrack = "", currentPercent = 0f
                 )
             }
+            // Historial persistente y aviso al terminar (v2.0).
+            HistoryStore.add(
+                context,
+                HistoryEntry(
+                    id = "job-${System.currentTimeMillis()}",
+                    ts = System.currentTimeMillis(),
+                    title = playlistTitle,
+                    format = quality,
+                    total = selected.size,
+                    done = done,
+                    failed = failed,
+                    failedTracks = _state.value.tracks.filter { t -> t.status == "error" }
+                )
+            )
+            notifyFinished(context, playlistTitle, done, selected.size, failed)
+        }
+    }
+
+    /** Notificación de fin de trabajo (v2.0), en el canal del servicio. */
+    private fun notifyFinished(context: Context, title: String, done: Int, total: Int, failed: Int) {
+        try {
+            val intent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pending = PendingIntent.getActivity(
+                context, 2, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val text = if (failed > 0) "$done/$total canciones · $failed con error"
+            else "$done/$total canciones descargadas"
+            val notif = NotificationCompat.Builder(context, DownloadService.CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle("YTMusic → MP3 · $title")
+                .setContentText(text)
+                .setContentIntent(pending)
+                .setAutoCancel(true)
+                .build()
+            NotificationManagerCompat.from(context).notify(2, notif)
+        } catch (e: Exception) {
+            // Sin permiso de notificaciones o sin canal: el aviso es un extra.
         }
     }
 
@@ -698,10 +820,21 @@ object DownloadManager {
      */
     private fun publishToMusic(context: Context, file: File, folderName: String, track: Track) {
         val relativePath = "Music/YouTube Music MP3/$folderName/"
+        // MIME según el formato real del archivo (v2.0: ya no todo es MP3).
+        val mime = when (file.extension.lowercase()) {
+            "mp3" -> "audio/mpeg"
+            "flac" -> "audio/flac"
+            "wav" -> "audio/x-wav"
+            "opus" -> "audio/opus"
+            "m4a" -> "audio/mp4"
+            "webm" -> "audio/webm"
+            "ogg" -> "audio/ogg"
+            else -> "audio/mpeg"
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Audio.Media.DISPLAY_NAME, file.name)
-                put(MediaStore.Audio.Media.MIME_TYPE, "audio/mpeg")
+                put(MediaStore.Audio.Media.MIME_TYPE, mime)
                 put(MediaStore.Audio.Media.RELATIVE_PATH, relativePath)
                 put(MediaStore.Audio.Media.IS_PENDING, 1)
             }
@@ -721,7 +854,7 @@ object DownloadManager {
             ).apply { mkdirs() }
             val dest = File(dir, file.name)
             file.copyTo(dest, overwrite = true)
-            MediaScannerConnection.scanFile(context, arrayOf(dest.absolutePath), arrayOf("audio/mpeg"), null)
+            MediaScannerConnection.scanFile(context, arrayOf(dest.absolutePath), arrayOf(mime), null)
         }
     }
 }
