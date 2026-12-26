@@ -273,7 +273,11 @@ $("#btn-download").addEventListener("click", async () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           items: grp.items,
-          quality: $("#quality").value,
+          format: $("#quality").value,
+          normalize: $("#opt-normalize").checked,
+          cut_silence: $("#opt-silence").checked,
+          lyrics: $("#opt-lyrics").checked,
+          parallel: Number($("#opt-parallel").value || 3),
           out_dir: $("#out_dir").value.trim(),
           playlist_title: grp.title,
           dmin: $("#dur_min").value,
@@ -361,7 +365,18 @@ async function refreshJobs() {
   try {
     const r = await fetch("/api/jobs");
     const { jobs } = await r.json();
+    const prev = new Map(lastJobs.map(j => [j.id, j.status]));
     lastJobs = jobs || [];
+    // Aviso al terminar (v2.0): si un trabajo pasa a estado final y el
+    // aviso está activado, notificación del navegador + refrescar historial.
+    for (const j of lastJobs) {
+      const was = prev.get(j.id);
+      const isFinal = ["completado", "completado con errores", "cancelado", "error"].includes(String(j.status));
+      if (was && was !== j.status && isFinal) {
+        maybeNotify(j);
+        loadHistory();
+      }
+    }
     renderJobs(lastJobs);
     return lastJobs.some(j => j.status === "descargando");
   } catch {
@@ -439,3 +454,121 @@ function renderJobs(jobs) {
 
 // Estado inicial por si la pestaña se recarga con jobs vivos
 refreshJobs().then(active => { if (active) { $("#step-jobs").hidden = false; startPolling(); } });
+
+// ---------- v2.0: avisos, motor e historial ----------
+
+// Formato Original: los filtros de conversión no aplican.
+$("#quality").addEventListener("change", () => {
+  const orig = $("#quality").value === "ORIGINAL";
+  for (const id of ["#opt-normalize", "#opt-silence"]) {
+    $(id).disabled = orig;
+    if (orig) $(id).checked = false;
+  }
+});
+
+// Aviso al terminar (Notification API)
+function notifyEnabled() {
+  return localStorage.getItem("ytmp3.notify") === "1" && "Notification" in window && Notification.permission === "granted";
+}
+function paintNotifyBtn() {
+  $("#btn-notify").textContent = notifyEnabled() ? "🔔 Aviso activado" : "🔔 Avisarme al terminar";
+}
+function maybeNotify(job) {
+  if (!notifyEnabled()) return;
+  try {
+    new Notification("YTMusic → MP3 · descarga terminada", {
+      body: `«${job.title}»: ${job.done}/${job.total} canciones${job.failed ? `, ${job.failed} con error` : ""}.`,
+    });
+  } catch {}
+}
+$("#btn-notify").addEventListener("click", async () => {
+  if (!("Notification" in window)) { alert("Este navegador no admite notificaciones."); return; }
+  if (localStorage.getItem("ytmp3.notify") === "1" && Notification.permission === "granted") {
+    localStorage.setItem("ytmp3.notify", "0");
+  } else {
+    const perm = await Notification.requestPermission();
+    localStorage.setItem("ytmp3.notify", perm === "granted" ? "1" : "0");
+    if (perm !== "granted") alert("El navegador no dio permiso para notificaciones.");
+  }
+  paintNotifyBtn();
+});
+paintNotifyBtn();
+
+// Paralelas: recordar la elección
+const savedParallel = localStorage.getItem("ytmp3.parallel");
+if (savedParallel) $("#opt-parallel").value = savedParallel;
+$("#opt-parallel").addEventListener("change", () => localStorage.setItem("ytmp3.parallel", $("#opt-parallel").value));
+
+// Motor yt-dlp: estado y actualización
+async function refreshEngine() {
+  try {
+    const r = await fetch("/api/engine");
+    const d = await r.json();
+    const el = $("#engine-status");
+    if (d.running) el.textContent = "Actualizando el motor…";
+    else if (d.ok === true) el.textContent = d.message;
+    else if (d.ok === false) el.textContent = d.message;
+    else el.textContent = d.current ? `Motor yt-dlp ${d.current}` : "";
+    return d;
+  } catch { return null; }
+}
+$("#btn-engine").addEventListener("click", async () => {
+  const btn = $("#btn-engine");
+  btn.disabled = true;
+  try {
+    const r = await fetch("/api/engine/update", { method: "POST" });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || "No se pudo actualizar.");
+    $("#engine-status").textContent = "Actualizando el motor…";
+    const timer = setInterval(async () => {
+      const st = await refreshEngine();
+      if (st && !st.running) { clearInterval(timer); btn.disabled = false; }
+    }, 3000);
+  } catch (err) {
+    alert("Error: " + err.message);
+    btn.disabled = false;
+  }
+});
+refreshEngine();
+
+// Historial persistente
+const fmtDate = (ts) => new Date((ts || 0) * 1000).toLocaleString("es-MX", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+async function loadHistory() {
+  try {
+    const r = await fetch("/api/history");
+    const { entries } = await r.json();
+    const box = $("#history-list");
+    $("#step-history").hidden = !(entries && entries.length);
+    if (!entries || !entries.length) { box.innerHTML = ""; return; }
+    box.innerHTML = entries.map(en => `
+      <div class="history-item">
+        <div>
+          <b>${esc(en.title)}</b>
+          <span class="muted"> · ${fmtDate(en.ts)} · ${esc(en.format || "")} · ${en.done}/${en.total} ok${en.failed ? ` · ${en.failed} error(es)` : ""}${en.skipped ? ` · ${en.skipped} saltada(s)` : ""}</span>
+        </div>
+        ${en.failed ? `<button class="btn ghost small" data-redownload="${esc(en.id)}">Reintentar fallidas (${en.failed})</button>` : ""}
+      </div>`).join("");
+    box.querySelectorAll("[data-redownload]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        try {
+          const r = await fetch(`/api/history/${btn.dataset.redownload}/redownload`, { method: "POST" });
+          const d = await r.json();
+          if (!r.ok) throw new Error(d.error || "No se pudo reintentar.");
+          $("#step-jobs").hidden = false;
+          await refreshJobs();
+          startPolling();
+        } catch (err) {
+          alert("Error: " + err.message);
+          btn.disabled = false;
+        }
+      });
+    });
+  } catch {}
+}
+$("#btn-clear-history").addEventListener("click", async () => {
+  if (!confirm("¿Borrar todo el historial de descargas? (Los MP3 no se tocan.)")) return;
+  await fetch("/api/history", { method: "DELETE" });
+  loadHistory();
+});
+loadHistory();

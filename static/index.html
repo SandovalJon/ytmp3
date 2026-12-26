@@ -33,12 +33,15 @@
 
       <div class="grid-2">
         <div>
-          <label for="quality">Calidad de audio</label>
+          <label for="quality">Formato de audio</label>
           <select id="quality" name="quality">
             <option value="320K" selected>MP3 320 kbps (mejor)</option>
             <option value="256K">MP3 256 kbps</option>
             <option value="192K">MP3 192 kbps (equilibrado)</option>
             <option value="128K">MP3 128 kbps (ligero)</option>
+            <option value="FLAC">FLAC (sin pérdida)</option>
+            <option value="WAV">WAV (sin pérdida)</option>
+            <option value="ORIGINAL">Original (sin convertir: opus/m4a)</option>
           </select>
         </div>
         <div>
@@ -58,6 +61,28 @@
         </div>
       </div>
       <p class="hint">Criterio automático: solo se marcan las canciones dentro de ese rango de duración; las de fuera quedan sin marcar (puedes forzar cualquiera marcándola a mano).</p>
+
+      <div class="opts-row">
+        <label class="check-inline"><input type="checkbox" id="opt-normalize"> Normalizar volumen</label>
+        <label class="check-inline"><input type="checkbox" id="opt-silence"> Quitar silencios de inicio/fin</label>
+        <label class="check-inline"><input type="checkbox" id="opt-lyrics"> Incrustar letra (LRCLIB)</label>
+        <label class="muted">En paralelo:
+          <select id="opt-parallel">
+            <option value="1">1</option>
+            <option value="2">2</option>
+            <option value="3" selected>3</option>
+            <option value="4">4</option>
+            <option value="5">5</option>
+            <option value="6">6</option>
+          </select>
+        </label>
+      </div>
+      <p class="hint" id="opt-note">Volumen y silencios se aplican al convertir; con el formato <b>Original</b> no aplican (el audio va tal cual).</p>
+
+      <div class="opts-row">
+        <button id="btn-engine" class="btn ghost" type="button">Actualizar motor yt-dlp</button>
+        <span id="engine-status" class="muted"></span>
+      </div>
 
       <details class="advanced">
         <summary>Playlist privada / aviso de "inicia sesión para confirmar que no eres un bot"</summary>
@@ -103,11 +128,23 @@
     <div class="card-head">
       <h2><span class="num">3</span> Descargas</h2>
       <div>
+        <button id="btn-notify" class="btn ghost" type="button">🔔 Avisarme al terminar</button>
         <button id="btn-clear-jobs" class="btn ghost" type="button">Limpiar terminados</button>
         <button id="btn-open-folder" class="btn ghost" type="button">Abrir carpeta</button>
       </div>
     </div>
     <div id="jobs"></div>
+  </section>
+
+  <!-- Historial persistente (v2.0) -->
+  <section class="card" id="step-history" hidden>
+    <div class="card-head">
+      <h2><span class="num">4</span> Historial</h2>
+      <div>
+        <button id="btn-clear-history" class="btn ghost" type="button">Borrar historial</button>
+      </div>
+    </div>
+    <div id="history-list"></div>
   </section>
 
   <footer>

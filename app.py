@@ -57,7 +57,7 @@ DEFAULT_DOWNLOAD_DIR = Path.home() / "Music" / "YouTube Music MP3"
 # 1.6 = canal Topic sin lista: buscar todas las canciones del artista y listarlas
 # 1.7 = sin tope de 20: la lista sale de la discografía oficial del artista
 #       (Innertube de YouTube Music); el buscador de la 1.6 queda de respaldo
-APP_VERSION = "1.9"
+APP_VERSION = "2.0"
 
 # Auto-actualización: al arrancar se mira la versión publicada en GitHub
 # (rama main de este mismo repo) y, si es mayor, se descargan los archivos
@@ -764,13 +764,15 @@ RETRY_DELAY_SECS = 3
 def download_job(job: dict, items: list, quality: str, base_dir: str, cookies_file: str | None):
     lock = job["lock"]
     total = len(items)
+    opts = job.get("opts") or {}
+    parallel = max(1, min(6, int(opts.get("parallel") or MAX_PARALLEL)))
     titles = {it["id"]: (it.get("title") or it["id"]) for it in items}
     try:
         base = Path(base_dir).expanduser() if base_dir else DEFAULT_DOWNLOAD_DIR
         final_dir = base / sanitize_filename(job["title"], "Playlist")
         final_dir.mkdir(parents=True, exist_ok=True)
         job["out_dir"] = str(final_dir)
-        log_job(job, f"Carpeta de destino: {final_dir} ({MAX_PARALLEL} en paralelo)")
+        log_job(job, f"Carpeta de destino: {final_dir} ({parallel} en paralelo)")
         # Criterios automáticos: lo que ya esté en la carpeta no se descarga
         # otra vez, y solo entran las canciones dentro del rango de duración
         # (salvo que la canción venga forzada a mano).
@@ -830,9 +832,31 @@ def download_job(job: dict, items: list, quality: str, base_dir: str, cookies_fi
                 # y --force-keyframes-at-cuts hace el corte exacto, no por keyframe.
                 trim_args = ["--download-sections", section, "--force-keyframes-at-cuts"]
                 log_job(job, f"Recorte: {trim_start:g}s–{trim_end if trim_end is not None else 'fin'}s en: {title}")
+            # Formato (v2.0): MP3 con calidad, FLAC/WAV sin pérdida u
+            # ORIGINAL sin convertir. Los filtros (silencios/volumen) van
+            # en la misma pasada de ffmpeg de la extracción vía
+            # --postprocessor-args (verificado con yt-dlp 2026.12).
+            # OJO: el alcance debe ser «ExtractAudio»: con «ffmpeg» los
+            # filtros también caen en los pasos de metadatos/portada, que
+            # van con -c copy y ffmpeg los rechaza (error verificado).
+            fmt = (quality or "320K").upper()
+            if fmt == "ORIGINAL":
+                format_args = ["-f", "bestaudio/best"]
+            elif fmt in ("FLAC", "WAV"):
+                format_args = ["-x", "--audio-format", fmt.lower()]
+            else:
+                format_args = ["-x", "--audio-format", "mp3", "--audio-quality", fmt]
+            if fmt != "ORIGINAL":
+                af = []
+                if opts.get("cut_silence"):
+                    af.append(SILENCE_AF)
+                if opts.get("normalize"):
+                    af.append(LOUDNORM_AF)
+                if af:
+                    format_args += ["--postprocessor-args", "ExtractAudio:-af " + ",".join(af)]
             cmd = [
                 sys.executable, "-m", "yt_dlp", *JS_RUNTIME_ARGS, *cookies_args, *trim_args,
-                "-x", "--audio-format", "mp3", "--audio-quality", quality,
+                *format_args,
                 "--embed-metadata", "--embed-thumbnail",
                 "--ffmpeg-location", FFMPEG_PATH,
                 "--newline", "--no-colors", "--no-playlist", "--windows-filenames",
@@ -915,9 +939,13 @@ def download_job(job: dict, items: list, quality: str, base_dir: str, cookies_fi
                 else:
                     job["failed"] += 1
                     job["results"].append({"id": vid, "title": title, "status": "error"})
+            if success and opts.get("lyrics"):
+                produced = _produced_file(final_dir, track_no, suffix)
+                if produced is not None:
+                    embed_lyrics_into(job, produced, item)
             log_job(job, f"{'OK' if success else f'ERROR ({last_code}) tras {MAX_ATTEMPTS} intentos'}: {title}")
 
-        with ThreadPoolExecutor(max_workers=min(MAX_PARALLEL, max(1, total))) as ex:
+        with ThreadPoolExecutor(max_workers=min(parallel, max(1, total))) as ex:
             list(ex.map(one, items, range(1, total + 1)))
 
         with lock:
@@ -926,6 +954,9 @@ def download_job(job: dict, items: list, quality: str, base_dir: str, cookies_fi
                     job["status"] = "cancelado"
                 else:
                     job["status"] = "completado" if job["failed"] == 0 else "completado con errores"
+            job["finished"] = time.time()
+        # Historial persistente (v2.0): el trabajo queda guardado en disco.
+        _history_add(job)
         # Limpieza: si yt-dlp no pudo incrustar la portada, la deja suelta (.webp/.jpg).
         # Se borran esas imágenes; los .mp3 no se tocan.
         try:
@@ -1090,13 +1121,287 @@ def api_search():
     return jsonify(info)
 
 
+# --- v2.0: letras (LRCLIB), historial persistente y motor actualizable ---
+
+SILENCE_AF = (
+    "silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0.3,"
+    "areverse,"
+    "silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0.3,"
+    "areverse"
+)
+LOUDNORM_AF = "loudnorm=I=-14:TP=-1.5:LRA=11"
+AUDIO_EXTS = (".mp3", ".flac", ".wav", ".opus", ".m4a", ".webm", ".ogg")
+
+
+def _produced_file(final_dir: Path, track_no: int, suffix: str):
+    """El archivo que yt-dlp dejó para esta pista (ext según el formato)."""
+    cands = [p for p in final_dir.glob(f"{track_no:02d} - *")
+             if p.is_file() and p.suffix.lower() in AUDIO_EXTS]
+    if suffix:
+        exact = [p for p in cands if p.stem.endswith(suffix)]
+        if exact:
+            return exact[0]
+    return cands[0] if cands else None
+
+
+def _clean_song_title(title: str) -> str:
+    t = re.sub(r"\s*[\(\[][^\)\]]*(official|video|audio|lyric|mv|hd|4k)[^\)\]]*[\)\]]", "", title or "", flags=re.I)
+    return re.sub(r"\s+", " ", t).strip(" -·")
+
+
+def _clean_artist(uploader: str) -> str:
+    a = (uploader or "").strip()
+    if a.lower().endswith("- topic"):
+        a = a[: -len("- topic")].strip()
+    return a
+
+
+def fetch_lyrics(title: str, artist: str, duration) -> str | None:
+    """Letra desde LRCLIB (sin clave): exacta por duración o por búsqueda.
+    Devuelve la letra plana (sin marcas de tiempo) o None."""
+    import urllib.parse
+
+    def _ask(url: str):
+        req = urllib.request.Request(url, headers={"User-Agent": "YTMusic-MP3/2.0"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return json.loads(resp.read().decode("utf-8", "replace"))
+
+    def _plain(entry) -> str | None:
+        if not isinstance(entry, dict) or entry.get("instrumental"):
+            return None
+        plain = (entry.get("plainLyrics") or "").strip()
+        if plain:
+            return plain
+        synced = (entry.get("syncedLyrics") or "").strip()
+        if synced:
+            lines = [re.sub(r"^\[[^\]]*\]\s*", "", ln).strip() for ln in synced.splitlines()]
+            text = "\n".join(ln for ln in lines if ln).strip()
+            return text or None
+        return None
+
+    base = "https://lrclib.net/api"
+    try:
+        if artist and duration:
+            q = urllib.parse.urlencode({
+                "track_name": title, "artist_name": artist,
+                "duration": int(float(duration)),
+            })
+            got = _plain(_ask(f"{base}/get?{q}"))
+            if got:
+                return got
+    except Exception:
+        pass
+    try:
+        q = urllib.parse.urlencode({"track_name": title, "artist_name": artist})
+        results = _ask(f"{base}/search?{q}")
+        if isinstance(results, list):
+            for entry in results[:5]:
+                got = _plain(entry)
+                if got:
+                    return got
+    except Exception:
+        pass
+    return None
+
+
+def embed_lyrics_into(job: dict, path: Path, item: dict) -> None:
+    """Busca la letra y la incrusta en el archivo con ffmpeg (-c copy)."""
+    title = _clean_song_title(item.get("title") or "")
+    artist = _clean_artist(item.get("uploader") or "")
+    if not title:
+        return
+    try:
+        lyrics = fetch_lyrics(title, artist, item.get("duration"))
+    except Exception:
+        lyrics = None
+    if not lyrics:
+        log_job(job, f"Sin letra encontrada en LRCLIB: {title}")
+        return
+    tmp = path.with_name(path.stem + ".letra" + path.suffix)
+    try:
+        proc = subprocess.run(
+            [FFMPEG_PATH, "-y", "-i", str(path), "-c", "copy",
+             "-metadata", f"lyrics={lyrics}", str(tmp)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        )
+        if proc.returncode == 0 and tmp.is_file() and tmp.stat().st_size > 0:
+            tmp.replace(path)
+            log_job(job, f"Letra incrustada: {title}")
+        else:
+            tmp.unlink(missing_ok=True)
+            log_job(job, f"No se pudo incrustar la letra: {title}")
+    except Exception as exc:
+        log_job(job, f"Letra: error al incrustar en {title}: {exc}")
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+HISTORY_PATH = Path(__file__).resolve().parent / "history.json"
+_HISTORY_LOCK = threading.Lock()
+
+
+def _history_load() -> list:
+    try:
+        data = json.loads(HISTORY_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _history_add(job: dict) -> None:
+    try:
+        items_by_id = {str(it.get("id")): it for it in (job.get("items") or [])}
+        entry = {
+            "id": job.get("id"),
+            "ts": job.get("finished") or time.time(),
+            "title": job.get("title") or "Playlist",
+            "out_dir": job.get("out_dir") or "",
+            "format": job.get("quality") or "320K",
+            "opts": {k: (job.get("opts") or {}).get(k) for k in ("normalize", "cut_silence", "lyrics", "parallel")},
+            "status": job.get("status") or "",
+            "total": job.get("total") or 0,
+            "done": job.get("done") or 0,
+            "failed": job.get("failed") or 0,
+            "skipped": job.get("skipped") or 0,
+            "items": [
+                {
+                    "id": r.get("id"),
+                    "title": r.get("title"),
+                    "status": r.get("status"),
+                    "num": (items_by_id.get(str(r.get("id"))) or {}).get("num"),
+                    "uploader": (items_by_id.get(str(r.get("id"))) or {}).get("uploader") or "",
+                    "duration": (items_by_id.get(str(r.get("id"))) or {}).get("duration"),
+                }
+                for r in (job.get("results") or [])
+            ],
+        }
+        with _HISTORY_LOCK:
+            entries = _history_load()
+            entries.insert(0, entry)
+            HISTORY_PATH.write_text(json.dumps(entries[:50], ensure_ascii=False, indent=1), encoding="utf-8")
+    except Exception:
+        pass
+
+
+@app.get("/api/history")
+def api_history():
+    return jsonify({"entries": _history_load()})
+
+
+@app.delete("/api/history")
+def api_history_clear():
+    with _HISTORY_LOCK:
+        try:
+            HISTORY_PATH.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return jsonify({"ok": True})
+
+
+@app.post("/api/history/<hid>/redownload")
+def api_history_redownload(hid):
+    entry = next((e for e in _history_load() if e.get("id") == hid), None)
+    if not entry:
+        return jsonify({"error": "Entrada de historial no encontrada."}), 404
+    failed = [it for it in (entry.get("items") or []) if it.get("status") == "error" and it.get("id")]
+    if not failed:
+        return jsonify({"error": "Ese trabajo no tuvo errores que reintentar."}), 400
+    title = entry.get("title") or "Playlist"
+    out_dir = entry.get("out_dir") or ""
+    base_dir = str(Path(out_dir).parent) if out_dir and Path(out_dir).name == sanitize_filename(title, "Playlist") else (out_dir or str(DEFAULT_DOWNLOAD_DIR))
+    clean_items = []
+    for pos, it in enumerate(failed, start=1):
+        clean_items.append({
+            "id": str(it["id"]), "title": str(it.get("title") or it["id"]),
+            "num": it.get("num") if isinstance(it.get("num"), int) else pos,
+            "force": True, "duration": it.get("duration"),
+            "uploader": it.get("uploader") or "", "trim_start": None, "trim_end": None,
+        })
+    fmt = str(entry.get("format") or "320K").upper()
+    if fmt not in {"128K", "192K", "256K", "320K", "FLAC", "WAV", "ORIGINAL"}:
+        fmt = "320K"
+    job = new_job(sanitize_filename(title), base_dir, len(clean_items))
+    job["items"] = [dict(it) for it in clean_items]
+    job["quality"] = fmt
+    job["opts"] = dict(entry.get("opts") or {})
+    job["base_dir"] = base_dir
+    log_job(job, f"Reintento desde el historial de {len(clean_items)} error(es) de «{title}»")
+    threading.Thread(
+        target=download_job,
+        args=(job, clean_items, fmt, base_dir, None),
+        daemon=True,
+    ).start()
+    return jsonify({"job_id": job["id"], "count": len(clean_items)})
+
+
+_ENGINE_STATE = {"running": False, "ok": None, "message": "", "version": None}
+
+
+def _ytdlp_version() -> str | None:
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "yt_dlp", "--version"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+        )
+        return (proc.stdout or "").strip() or None
+    except Exception:
+        return None
+
+
+@app.get("/api/engine")
+def api_engine():
+    return jsonify({"current": _ytdlp_version(), **_ENGINE_STATE})
+
+
+@app.post("/api/engine/update")
+def api_engine_update():
+    if _ENGINE_STATE["running"]:
+        return jsonify({"error": "Ya hay una actualización del motor en curso."}), 409
+
+    def _run():
+        _ENGINE_STATE.update({"running": True, "ok": None, "message": "Actualizando yt-dlp…"})
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-m", "pip", "install", "--upgrade", "yt-dlp"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
+            )
+            ver = _ytdlp_version()
+            _ENGINE_STATE["version"] = ver
+            if proc.returncode == 0:
+                _ENGINE_STATE.update({"ok": True, "message": f"Motor actualizado: yt-dlp {ver or ''}".strip()})
+            else:
+                tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-3:]
+                _ENGINE_STATE.update({"ok": False, "message": "pip falló: " + " ".join(tail)})
+        except Exception as exc:
+            _ENGINE_STATE.update({"ok": False, "message": f"No se pudo actualizar: {exc}"})
+        finally:
+            _ENGINE_STATE["running"] = False
+
+    threading.Thread(target=_run, daemon=True).start()
+    return jsonify({"ok": True, "running": True})
+
+
 @app.post("/api/download")
 def api_download():
     payload = request.get_json(silent=True) or {}
     items = payload.get("items") or []
-    quality = str(payload.get("quality") or "320K")
-    if quality not in {"128K", "192K", "256K", "320K"}:
+    # Formato (v2.0): calidades MP3 de siempre + FLAC/WAV sin pérdida +
+    # ORIGINAL (el audio tal cual viene, sin convertir).
+    quality = str(payload.get("format") or payload.get("quality") or "320K").upper()
+    if quality not in {"128K", "192K", "256K", "320K", "FLAC", "WAV", "ORIGINAL"}:
         quality = "320K"
+    try:
+        parallel = max(1, min(6, int(payload.get("parallel") or 0)))
+    except (TypeError, ValueError):
+        parallel = MAX_PARALLEL
+    opts = {
+        "normalize": bool(payload.get("normalize")),
+        "cut_silence": bool(payload.get("cut_silence")),
+        "lyrics": bool(payload.get("lyrics")),
+        "parallel": parallel,
+    }
     playlist_title = str(payload.get("playlist_title") or "Playlist")
     base_dir = str(payload.get("out_dir") or "").strip()
     cookies_file = str(payload.get("cookies_file") or "").strip() or None
@@ -1134,6 +1439,7 @@ def api_download():
                                              "duration": dur})
             clean_items.append({"id": vid, "title": str(it.get("title") or vid), "num": num,
                                 "force": bool((it or {}).get("force")), "duration": dur,
+                                "uploader": str((it or {}).get("uploader") or ""),
                                 "trim_start": t_start, "trim_end": t_end})
     if not clean_items:
         return jsonify({"error": "No hay canciones seleccionadas."}), 400
@@ -1145,6 +1451,7 @@ def api_download():
     job = new_job(sanitize_filename(playlist_title), base_dir or str(DEFAULT_DOWNLOAD_DIR), len(clean_items))
     job["items"] = [dict(it) for it in clean_items]
     job["quality"] = quality
+    job["opts"] = opts
     job["dmin"] = dmin
     job["dmax"] = dmax
     job["base_dir"] = base_dir or str(DEFAULT_DOWNLOAD_DIR)
@@ -1201,6 +1508,7 @@ def api_retry(jid):
     new = new_job(job.get("title") or "Playlist", base_dir, len(retry_items))
     new["items"] = [dict(it) for it in retry_items]
     new["quality"] = quality
+    new["opts"] = dict(job.get("opts") or {})
     new["dmin"] = job.get("dmin", DUR_MIN_DEFAULT)
     new["dmax"] = job.get("dmax", DUR_MAX_DEFAULT)
     new["base_dir"] = base_dir
