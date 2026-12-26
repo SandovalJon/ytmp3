@@ -42,14 +42,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private lateinit var adapter: TrackAdapter
 
-    private val qualities = listOf("320K", "256K", "192K", "128K")    // No llamar a getString() aquí: las propiedades se evalúan en el
+    private val qualities = listOf("320K", "256K", "192K", "128K", "FLAC", "WAV", "ORIGINAL")    // No llamar a getString() aquí: las propiedades se evalúan en el
     // constructor, antes de onCreate(), y eso cerraba la app al abrirla
     // con "System services not available to Activities before onCreate()".
     // Con lazy se evalúa en el primer uso, ya dentro de onCreate().
     private val qualityLabels by lazy {
         listOf(
             getString(R.string.q320), getString(R.string.q256),
-            getString(R.string.q192), getString(R.string.q128)
+            getString(R.string.q192), getString(R.string.q128),
+            getString(R.string.qflac), getString(R.string.qwav),
+            getString(R.string.qorig)
         )
     }
     private val filterValues = listOf(FILTER_NO_SHORTS, FILTER_ALL, FILTER_ONLY_SHORTS)
@@ -130,9 +132,36 @@ class MainActivity : AppCompatActivity() {
         binding.spQuality.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
                 DownloadManager.setQuality(qualities[pos])
+                // Formato Original (v2.0): los filtros de conversión no aplican.
+                val orig = qualities[pos] == "ORIGINAL"
+                binding.cbNormalize.isEnabled = !orig
+                binding.cbSilence.isEnabled = !orig
             }
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
+
+        // Opciones de conversión (v2.0): estado inicial desde preferencias.
+        val st0 = DownloadManager.state.value
+        binding.cbNormalize.isChecked = st0.normalize
+        binding.cbSilence.isChecked = st0.cutSilence
+        binding.cbLyrics.isChecked = st0.lyrics
+        binding.cbNormalize.setOnCheckedChangeListener { _, v -> DownloadManager.setNormalize(this, v) }
+        binding.cbSilence.setOnCheckedChangeListener { _, v -> DownloadManager.setCutSilence(this, v) }
+        binding.cbLyrics.setOnCheckedChangeListener { _, v -> DownloadManager.setLyrics(this, v) }
+
+        // Descargas en paralelo (v2.0): 1–6, por defecto 3.
+        binding.spParallel.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_dropdown_item, (1..6).map { it.toString() }
+        )
+        binding.spParallel.setSelection((st0.parallel.coerceIn(1, 6)) - 1)
+        binding.spParallel.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                DownloadManager.setParallel(this@MainActivity, pos + 1)
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+
+        binding.btnHistory.setOnClickListener { showHistoryDialog() }
 
         // Filtro Solo canciones / Todo / Solo Shorts (solo visible con canales).
         binding.spFilter.adapter = ArrayAdapter(
@@ -264,6 +293,40 @@ class MainActivity : AppCompatActivity() {
         binding.etSearch.setText("")
         if (urls.size >= 2) DownloadManager.loadQueue(this, urls)
         else DownloadManager.loadPlaylist(this, urls[0])
+    }
+
+    /** Historial persistente (v2.0): trabajos terminados y reintento de fallidas. */
+    private fun showHistoryDialog() {
+        val entries = HistoryStore.load(this)
+        if (entries.isEmpty()) {
+            Toast.makeText(this, R.string.history_empty, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val fmt = java.text.SimpleDateFormat("dd MMM HH:mm", java.util.Locale("es", "MX"))
+        val labels = entries.map { e ->
+            val fecha = fmt.format(java.util.Date(e.ts))
+            val errores = if (e.failed > 0) " · ${e.failed} error(es) — toca para reintentar" else ""
+            "${e.title} · $fecha · ${e.done}/${e.total} ok$errores"
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle(R.string.history_title)
+            .setItems(labels) { _, which ->
+                val entry = entries[which]
+                if (entry.failedTracks.isNotEmpty()) {
+                    DownloadManager.loadHistoryRetry(entry)
+                    Toast.makeText(
+                        this,
+                        "Fallidas de «${entry.title}» listas: dale a Descargar",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+            .setNegativeButton(R.string.history_clear) { _, _ ->
+                HistoryStore.clear(this)
+                Toast.makeText(this, "Historial borrado (los MP3 no se tocan)", Toast.LENGTH_SHORT).show()
+            }
+            .setPositiveButton(R.string.history_close, null)
+            .show()
     }
 
     /** Comprueba GitHub Releases; si manual=true avisa también cuando ya estás al día. */
