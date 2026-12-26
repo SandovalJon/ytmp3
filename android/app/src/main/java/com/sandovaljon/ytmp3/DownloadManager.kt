@@ -202,13 +202,70 @@ object DownloadManager {
             return
         }
         scope.launch {
-            _state.update { it.copy(loadingPlaylist = true, loadError = null) }
+            _state.update { it.copy(loadingPlaylist = true, loadError = null, loadNote = null) }
             try {
-                val info = YtDlpEngine.loadPlaylist(cleanUrl, cookiesFile)
+                var info = YtDlpEngine.loadPlaylist(cleanUrl, cookiesFile)
+                if (info.items.isEmpty()) {
+                    // Canal Topic / de artista sin lista propia: armar la
+                    // lista desde su discografía o por búsqueda, como hace
+                    // /api/playlist en app.py (v1.6–v1.7).
+                    if (info.isTopic || info.isChannel) {
+                        val artist = YtDlpEngine.artistFromTopicTitle(info.title)
+                        var found: List<Track> = emptyList()
+                        var nReleases = 0
+                        // Vía principal (v1.7, sin tope): discografía oficial.
+                        val channelId = YtmDiscography.extractChannelId(cleanUrl)
+                        if (channelId != null) {
+                            try {
+                                val (disco, n) = YtmDiscography.discographyItems(channelId, cookiesFile)
+                                found = disco
+                                nReleases = n
+                            } catch (e: Exception) {
+                                Log.w(TAG, "Discografía no disponible, se cae a búsqueda", e)
+                            }
+                        }
+                        // Respaldo (v1.6): búsqueda filtrada por el canal Topic.
+                        if (found.isEmpty() && artist.isNotBlank() &&
+                            artist.lowercase() !in listOf("playlist", "channel", "canal")
+                        ) {
+                            try {
+                                found = YtDlpEngine.searchArtistItems(artist, cookiesFile)
+                            } catch (e: Exception) {
+                                Log.w(TAG, "Búsqueda del artista sin resultados", e)
+                            }
+                        }
+                        if (found.isNotEmpty()) {
+                            info = info.copy(
+                                title = artist,
+                                items = found,
+                                kind = if (nReleases > 0) "artista-discografia" else "artista-topic",
+                                note = if (nReleases > 0) {
+                                    "Canal Topic sin lista propia: ${found.size} canciones de " +
+                                        "$artist desde su discografía oficial " +
+                                        "($nReleases lanzamientos), sin tope, todas de una."
+                                } else {
+                                    "Canal Topic sin lista propia: ${found.size} canciones de " +
+                                        "$artist encontradas por búsqueda, todas de una."
+                                }
+                            )
+                        } else if (info.isTopic) {
+                            throw RuntimeException(YtDlpEngine.TOPIC_MESSAGE)
+                        } else {
+                            throw RuntimeException(
+                                YtDlpEngine.emptyListMessage(cleanUrl, info.title)
+                            )
+                        }
+                    } else {
+                        throw RuntimeException(
+                            YtDlpEngine.emptyListMessage(cleanUrl, info.title)
+                        )
+                    }
+                }
                 val marked = applyCriteria(context, info)
                 _state.update {
                     it.copy(
                         loadingPlaylist = false,
+                        loadNote = info.note,
                         playlistTitle = info.title,
                         playlistUploader = info.uploader,
                         tracks = marked,
@@ -228,6 +285,15 @@ object DownloadManager {
                 }
                 _state.update { it.copy(loadingPlaylist = false, loadError = msg) }
             }
+        }
+    }
+
+    /** Guarda el recorte de una canción (PC v1.4): texto libre, vacío = completa. */
+    fun setTrim(id: String, start: String, end: String) {
+        _state.update {
+            it.copy(tracks = it.tracks.map { t ->
+                if (t.id == id) t.copy(trimStart = start.trim(), trimEnd = end.trim()) else t
+            })
         }
     }
 
@@ -382,15 +448,25 @@ object DownloadManager {
 
         suspend fun downloadOne(track: Track, number: Int, total: Int) {
             if (cancelled) return
-            if (!track.forced && titleKey(track.title) in existingKeys) {
+            // Con recorte (PC v1.4), los criterios automáticos no saltan la
+            // canción: el tramo pedido casi nunca coincide con el MP3 entero.
+            val trim = normalizeTrim(track)
+            val hasTrim = trim != null
+            if (!track.forced && !hasTrim && titleKey(track.title) in existingKeys) {
                 log("Ya la tienes, saltada: ${track.title}")
                 setTrackStatus(track.id, "saltada")
                 return
             }
-            if (!track.forced && !track.inRange) {
+            if (!track.forced && !hasTrim && !track.inRange) {
                 log("Fuera de rango ($rangeLabel), saltada: ${track.title}")
                 setTrackStatus(track.id, "saltada")
                 return
+            }
+            if (trim != null) {
+                log(
+                    "Recorte: ${fmtSecs(trim.first)}s–" +
+                        "${trim.second?.let { fmtSecs(it) + "s" } ?: "fin"} en: ${track.title}"
+                )
             }
             val pid = "$PROCESS_ID-${track.id}"
             activeProcessIds.add(pid)

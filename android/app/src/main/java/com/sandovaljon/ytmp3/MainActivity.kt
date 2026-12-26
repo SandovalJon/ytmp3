@@ -148,9 +148,12 @@ class MainActivity : AppCompatActivity() {
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
 
-        adapter = TrackAdapter(emptyList()) { track, checked ->
-            DownloadManager.toggleTrack(track.id, checked)
-        }
+        adapter = TrackAdapter(emptyList(),
+            onToggle = { track, checked ->
+                DownloadManager.toggleTrack(track.id, checked)
+            },
+            onTrimClick = { track -> showTrimDialog(track) }
+        )
         binding.rvTracks.layoutManager = LinearLayoutManager(this)
         binding.rvTracks.adapter = adapter
 
@@ -317,6 +320,46 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Diálogo de recorte por canción (PC v1.4): Inicio y Fin en texto
+     *  libre («0:30», «90», «1:02:03»); vacío = ese extremo abierto. */
+    private fun showTrimDialog(track: Track) {
+        val padding = (20 * resources.displayMetrics.density).toInt()
+        val container = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(padding, padding / 2, padding, 0)
+        }
+        val etStart = android.widget.EditText(this).apply {
+            hint = "Inicio (p. ej. 0:30) — vacío = desde el principio"
+            setText(track.trimStart)
+            setSingleLine(true)
+        }
+        val etEnd = android.widget.EditText(this).apply {
+            hint = "Fin (p. ej. 1:20) — vacío = hasta el final"
+            setText(track.trimEnd)
+            setSingleLine(true)
+        }
+        container.addView(etStart)
+        container.addView(etEnd)
+        val builder = AlertDialog.Builder(this)
+            .setTitle("Recorte · ${track.title}")
+            .setMessage("Solo se descarga ese tramo. Vacío en los dos = canción completa.")
+            .setView(container)
+            .setPositiveButton("Guardar") { _, _ ->
+                DownloadManager.setTrim(
+                    track.id,
+                    etStart.text.toString(),
+                    etEnd.text.toString()
+                )
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+        if (track.trimStart.isNotBlank() || track.trimEnd.isNotBlank()) {
+            builder.setNeutralButton("Quitar recorte") { _, _ ->
+                DownloadManager.setTrim(track.id, "", "")
+            }
+        }
+        builder.show()
+    }
+
     private fun askNotificationPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
@@ -375,7 +418,8 @@ class MainActivity : AppCompatActivity() {
             val shown = state.visibleTracks
             binding.tvPlaylistMeta.text = listOf(
                 state.playlistUploader,
-                "${shown.size} canciones"
+                "${shown.size} canciones",
+                state.loadNote.orEmpty()
             ).filter { it.isNotBlank() }.joinToString(" · ")
             // Filtro de Shorts: solo aparece si el canal trae esa pestaña.
             binding.rowFilter.visibility = if (state.hasShorts) View.VISIBLE else View.GONE

@@ -51,7 +51,8 @@ object ThumbnailLoader {
 
 class TrackAdapter(
     private var tracks: List<Track>,
-    private val onToggle: (Track, Boolean) -> Unit
+    private val onToggle: (Track, Boolean) -> Unit,
+    private val onTrimClick: (Track) -> Unit = {}
 ) : RecyclerView.Adapter<TrackAdapter.ViewHolder>() {
 
     private var durMinMin: Double = 1.0
@@ -64,6 +65,7 @@ class TrackAdapter(
         val uploader: TextView = view.findViewById(R.id.tvUploader)
         val duration: TextView = view.findViewById(R.id.tvDuration)
         val status: TextView = view.findViewById(R.id.tvStatus)
+        val trim: TextView = view.findViewById(R.id.tvTrim)
     }
 
     fun submit(newTracks: List<Track>, dmin: Double = durMinMin, dmax: Double = durMaxMin) {
@@ -136,6 +138,23 @@ class TrackAdapter(
             holder.status.setTextColor(holder.itemView.context.getColor(R.color.warn))
         } else {
             holder.status.visibility = View.GONE
+        }
+        // Recorte por canción (PC v1.4): con recorte se ve el tramo; sin
+        // recorte, la opción discreta para añadirlo. Tocar abre el diálogo.
+        if (!track.unavailable) {
+            holder.trim.visibility = View.VISIBLE
+            val label = trimLabel(track)
+            if (label != null) {
+                holder.trim.text = "$label · editar"
+                holder.trim.setTextColor(holder.itemView.context.getColor(R.color.accent))
+            } else {
+                holder.trim.text = "✂ recorte"
+                holder.trim.setTextColor(holder.itemView.context.getColor(R.color.muted))
+            }
+            holder.trim.setOnClickListener { onTrimClick(track) }
+        } else {
+            holder.trim.visibility = View.GONE
+            holder.trim.setOnClickListener(null)
         }
         ThumbnailLoader.load(track.thumbnailUrl, holder.thumb)
     }
