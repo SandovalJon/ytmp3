@@ -17,6 +17,8 @@ seleccionadas como `NN - Título.mp3` en
   eliminadas aparecen atenuadas con la casilla deshabilitada.
 - Seleccionar todo o canciones individuales.
 - Criterios automáticos (paridad con la web 1.3): las canciones cuyo MP3 ya está en la carpeta de la playlist se marcan «ya la tienes», atenuadas y desmarcadas, fuera de «Seleccionar todo»; y el rango de duración (por defecto 1–7 min, editable y guardado) deja fuera las que no encajan o no tienen duración conocida. Marcar una a mano la fuerza y se descarga igual; al descargar se vuelven a verificar ambos criterios.
+- Recorte por canción (paridad con la web 1.4): Inicio/Fin por fila; solo se baja ese tramo.
+- Canales Topic sin lista (paridad con la web 1.5–1.7): aviso claro y lista armada desde la discografía oficial del artista (o por búsqueda como respaldo).
 - Calidad MP3: 128K, 192K, 256K, 320K (por defecto 320K).
 - Descarga con `--extract-audio --audio-format mp3 --embed-metadata
   --embed-thumbnail`, con progreso por canción y general, registro
@@ -54,8 +56,13 @@ escriben directamente en esa ruta pública.
 
 ## Versión
 
-**1.3** (versionCode 10, `com.sandovaljon.ytmp3`). La numeración de Android se unifica con la app de PC: ambas son la 1.3.
+**1.8** (versionCode 11, `com.sandovaljon.ytmp3`). La numeración de Android se unifica con la app de PC: ambas son la 1.8.
 
+- 1.8: paridad completa con la app de PC v1.4–v1.8:
+  - **Recorte por canción** (PC v1.4): botón «✂ recorte» en cada fila para fijar Inicio/Fin (`0:30`, `90`, `1:02:03`); se descarga solo ese tramo con `--download-sections` y el archivo sale como `NN - Título [recorte 0m30s-fin].mp3`. Con recorte, los criterios automáticos no saltan la canción.
+  - **Avisos claros** para canales Topic y canales sin lista descargable (PC v1.5).
+  - **Canal Topic sin lista**: la lista se arma desde la **discografía oficial** del artista vía la API interna de YouTube Music, sin el tope de 20 (PC v1.7); si no se puede, cae a la búsqueda filtrada por su canal Topic (PC v1.6).
+  - La **clave pública** de YouTube Music **no vive en el código**: se lee en tiempo de ejecución desde music.youtube.com y se cachea (PC v1.8).
 - 1.3: numeración unificada con la app de PC (1.3) y criterios automáticos de la web: «ya la tienes» y rango de duración 1–7 min.
 - 1.0.8: botón “Reintentar N errores” (paridad con la web) y numeración estable `NN` de playlist en reintentos.
 
@@ -85,10 +92,10 @@ La app se auto-actualiza sola desde GitHub Releases:
 Para publicar una actualización:
 
 1. Sube `versionCode` y `versionName` en `app/build.gradle.kts`
-   (p. ej. `versionCode = 10`, `versionName = "1.3"`).
+   (p. ej. `versionCode = 11`, `versionName = "1.8"`).
 2. Compila: `./gradlew assembleDebug` → `app/build/outputs/apk/debug/app-debug.apk`.
-3. En GitHub → Releases → **New release** → tag `v1.3`, título `1.3`,
-   adjunta el APK renombrado (p. ej. `ytmp3-1.3.apk`) y publica.
+3. En GitHub → Releases → **New release** → tag `v1.8`, título `1.8`,
+   adjunta el APK renombrado (p. ej. `YTMusic-MP3-1.8-debug.apk`) y publica.
 4. Los teléfonos con una versión anterior verán el aviso y se actualizarán solos.
 
 ## Compilar

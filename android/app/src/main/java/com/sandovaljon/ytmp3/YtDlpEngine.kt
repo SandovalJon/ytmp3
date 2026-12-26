@@ -73,6 +73,51 @@ object YtDlpEngine {
             m.contains("post-process") || m.contains("postprocessing")
     }
 
+    // --- Canales Topic y canales sin lista (paridad con la app de PC v1.5) ---
+
+    const val TOPIC_MESSAGE =
+        "Este es un canal Topic de artista (los que YouTube Music crea solo, vía la " +
+        "distribuidora): no tiene una lista de canciones descargable ni pestaña de " +
+        "videos, por eso aquí no hay nada que descargar.\n" +
+        "Lo que sí funciona: abre el álbum o sencillo en YouTube Music y pega su " +
+        "enlace (playlist?list=…), pega una playlist normal, o pega el enlace de " +
+        "una canción suelta (watch?v=…)."
+
+    const val CHANNEL_EMPTY_MESSAGE =
+        "Ese enlace de canal no devolvió ninguna canción descargable (puede ser un " +
+        "canal sin videos públicos o sin pestaña de videos).\n" +
+        "Prueba con el enlace del álbum o de una playlist (playlist?list=…), o con " +
+        "el de una canción suelta (watch?v=…)."
+
+    fun isChannelUrl(url: String): Boolean {
+        val u = url.lowercase()
+        return listOf("/channel/", "/@", "/c/", "/user/").any { u.contains(it) } &&
+            !u.contains("list=")
+    }
+
+    fun isTopicTitle(title: String?): Boolean =
+        (title ?: "").trim().lowercase().endsWith("- topic")
+
+    /** Mensaje claro cuando una URL válida devuelve 0 canciones (app.py). */
+    fun emptyListMessage(url: String, title: String): String = when {
+        isTopicTitle(title) -> TOPIC_MESSAGE
+        isChannelUrl(url) -> CHANNEL_EMPTY_MESSAGE
+        else -> "La playlist está vacía o no es accesible (¿privada?)."
+    }
+
+    /** Traduce el error de yt-dlp de un canal sin esa pestaña, o null (app.py). */
+    fun tabErrorMessage(msg: String?): String? {
+        val low = (msg ?: "").lowercase()
+        return if (low.contains("does not have a") && low.contains("tab")) TOPIC_MESSAGE else null
+    }
+
+    /** «SawHellSilent Beats - Topic» -> «SawHellSilent Beats» (app.py). */
+    fun artistFromTopicTitle(title: String): String {
+        var t = title.trim()
+        if (t.lowercase().endsWith("- topic")) t = t.dropLast("- topic".length).trim()
+        return t
+    }
+
     /**
      * Carga la playlist con `yt-dlp --flat-playlist -J` (solo metadata,
      * sin descargar nada), igual que playlist_info() en app.py.
@@ -92,7 +137,10 @@ object YtDlpEngine {
         }
         val response = YoutubeDL.getInstance().execute(request)
         if (response.exitCode != 0) {
-            throw RuntimeException(response.err.ifBlank { "yt-dlp devolvió un error." })
+            val errText = response.err.ifBlank { "yt-dlp devolvió un error." }
+            // Canal sin esa pestaña (Topic): mensaje claro de la app de PC.
+            tabErrorMessage(errText)?.let { throw RuntimeException(it) }
+            throw RuntimeException(errText)
         }
         val data = JSONObject(response.out)
         val entries = data.optJSONArray("entries")
@@ -104,9 +152,9 @@ object YtDlpEngine {
         } else {
             collectEntries(entries, "", items)
         }
-        if (items.isEmpty()) {
-            throw RuntimeException("La playlist está vacía o no es accesible (¿privada?).")
-        }
+        // Sin canciones NO es error aquí: DownloadManager decide (puede ser
+        // un canal Topic y tocar armar la lista por discografía/búsqueda,
+        // como hace /api/playlist en app.py v1.6–v1.7).
         // Reindexar tras aplanar (los canales traen tabs Videos + Shorts).
         val reindexed = items.mapIndexed { i, t -> t.copy(index = i + 1) }
         // Los Shorts quedan desmarcados por defecto: solo canciones.
@@ -117,13 +165,51 @@ object YtDlpEngine {
         val kind = if ("list=" in lowered) "playlist"
             else if (listOf("/@", "/channel/", "/c/", "/user/", "music.youtube.com/@").any { lowered.contains(it) }) "canal"
             else "playlist"
+        val titleOut = data.optString("title")
+            .ifBlank { data.optString("channel").ifBlank { "Playlist" } }
         return PlaylistInfo(
-            title = data.optString("title")
-                .ifBlank { data.optString("channel").ifBlank { "Playlist" } },
+            title = titleOut,
             uploader = data.optString("uploader").ifBlank { data.optString("channel") },
             items = withDefaults,
-            kind = kind
+            kind = kind,
+            isTopic = isTopicTitle(titleOut) || isTopicTitle(data.optString("channel")),
+            isChannel = isChannelUrl(url)
         )
+    }
+
+    /**
+     * Todas las canciones de un artista Topic, vía búsqueda de YouTube
+     * (respaldo de la app de PC v1.6, search_artist_items en app.py).
+     * Los canales Topic no tienen lista propia, pero sus canciones aparecen
+     * en el buscador con el canal «<artista> - Topic»: se filtra por ese
+     * canal exacto (clave normalizada) y se deduplica por id de video.
+     */
+    @Throws(Exception::class)
+    fun searchArtistItems(artist: String, cookiesFile: File?): List<Track> {
+        if (artist.isBlank()) return emptyList()
+        val request = YoutubeDLRequest("ytsearchall:$artist")
+            .addOption("--flat-playlist")
+            .addOption("-J")
+            .addOption("--no-warnings")
+        if (cookiesFile != null && cookiesFile.isFile) {
+            request.addOption("--cookies", cookiesFile.absolutePath)
+        }
+        val response = YoutubeDL.getInstance().execute(request)
+        if (response.exitCode != 0) return emptyList()
+        val data = JSONObject(response.out)
+        val entries = data.optJSONArray("entries") ?: return emptyList()
+        val wanted = setOf(titleKey(artist), titleKey("$artist - Topic"))
+        val items = ArrayList<Track>()
+        val seen = HashSet<String>()
+        for (i in 0 until entries.length()) {
+            val e = entries.optJSONObject(i) ?: continue
+            val uploader = e.optString("uploader").ifBlank { e.optString("channel") }
+            if (titleKey(uploader) !in wanted) continue
+            val track = trackFromJson(e, items.size + 1, "") ?: continue
+            if (!seen.add(track.id)) continue
+            items.add(track.copy(uploader = uploader))
+        }
+        return items.mapIndexed { idx, t -> t.copy(index = idx + 1) }
     }
 
     /** Aplana entries: si un elemento trae sus propios entries es una
@@ -189,6 +275,17 @@ object YtDlpEngine {
             .addOption("-x")
             .addOption("--audio-format", "mp3")
             .addOption("--audio-quality", quality)
+        // Recorte (PC v1.4): --download-sections baja SOLO ese tramo y
+        // --force-keyframes-at-cuts hace el corte exacto, no por keyframe.
+        val trim = normalizeTrim(track)
+        var suffix = ""
+        if (trim != null) {
+            val (tStart, tEnd) = trim
+            val section = "*${fmtSecs(tStart)}-${tEnd?.let { fmtSecs(it) } ?: ""}"
+            request.addOption("--download-sections", section)
+            request.addOption("--force-keyframes-at-cuts")
+            suffix = trimSuffix(tStart, tEnd)
+        }
         if (embed) {
             request.addOption("--embed-metadata")
             request.addOption("--embed-thumbnail")
@@ -200,7 +297,7 @@ object YtDlpEngine {
         if (cookiesFile != null && cookiesFile.isFile) {
             request.addOption("--cookies", cookiesFile.absolutePath)
         }
-        val outTemplate = File(tmpDir, "%02d - %%(title)s.%%(ext)s".format(position)).absolutePath
+        val outTemplate = File(tmpDir, "%02d - %%(title)s%s.%%(ext)s".format(position, suffix)).absolutePath
         request.addOption("-o", outTemplate)
 
         val response = YoutubeDL.getInstance()
