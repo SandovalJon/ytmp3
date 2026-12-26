@@ -11,9 +11,9 @@ android {
         applicationId = "com.sandovaljon.ytmp3"
         minSdk = 24
         targetSdk = 34
-        versionCode = 12
-        // Numeración unificada con la app de PC (app.py): ambas son la 1.9.
-        versionName = "1.9"
+        versionCode = 13
+        // Numeración unificada con la app de PC (app.py): ambas son la 2.0.
+        versionName = "2.0"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }

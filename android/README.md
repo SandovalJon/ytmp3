@@ -56,8 +56,14 @@ escriben directamente en esa ruta pública.
 
 ## Versión
 
-**1.9** (versionCode 12, `com.sandovaljon.ytmp3`). La numeración de Android se unifica con la app de PC: ambas son la 1.9.
+**2.0** (versionCode 13, `com.sandovaljon.ytmp3`). La numeración de Android se unifica con la app de PC: ambas son la 2.0.
 
+- 2.0: todo lo pedido, en paridad con la app de PC 2.0:
+  - **Formatos**: FLAC y WAV sin pérdida, y **Original** (el audio tal cual viene, sin convertir), además de MP3 128–320.
+  - **Normalizar volumen** (loudnorm) y **quitar silencios** de inicio/fin, en la misma pasada de conversión (filtros con alcance ExtractAudio).
+  - **Letra incrustada** desde LRCLIB en los MP3 (marco USLT escrito nativamente en el ID3).
+  - **Historial persistente** de descargas con reintento de las fallidas, **paralelas configurables** (1–6) y **notificación al terminar** el trabajo.
+  - En PC además: botón «Actualizar motor yt-dlp».
 - 1.9: pack flujo, en paridad con la app de PC 1.9:
   - **Buscador interno**: el campo acepta texto libre (artista o canción) y trae hasta 30 resultados para elegir, sin salir a copiar enlaces.
   - **Cola de varias URLs**: pegas varias URL (una por línea) y se cargan en orden en una sola vista; cada canción baja a la carpeta de su lista.
