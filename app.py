@@ -57,7 +57,7 @@ DEFAULT_DOWNLOAD_DIR = Path.home() / "Music" / "YouTube Music MP3"
 # 1.6 = canal Topic sin lista: buscar todas las canciones del artista y listarlas
 # 1.7 = sin tope de 20: la lista sale de la discografía oficial del artista
 #       (Innertube de YouTube Music); el buscador de la 1.6 queda de respaldo
-APP_VERSION = "1.8"
+APP_VERSION = "1.9"
 
 # Auto-actualización: al arrancar se mira la versión publicada en GitHub
 # (rama main de este mismo repo) y, si es mayor, se descargan los archivos
@@ -471,6 +471,50 @@ def search_artist_items(artist: str) -> list:
             "id": vid,
             "title": raw_title or "(sin título)",
             "uploader": uploader,
+            "duration": e.get("duration"),
+            "thumbnail": f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg",
+            "unavailable": unavailable,
+            "tab": "",
+        })
+    for i, it in enumerate(items, start=1):
+        it["index"] = i
+    return items
+
+
+def search_items(query: str) -> list:
+    """Buscador interno (v1.9): resultados de YouTube para un texto libre.
+
+    Devuelve hasta 30 canciones/vídeos con la misma forma de item que
+    playlist_info(), sin filtrar por canal: quien busca elige qué bajar.
+    """
+    q = (query or "").strip()
+    if not q:
+        return []
+    cmd = [sys.executable, "-m", "yt_dlp", "--flat-playlist", "-J", "--no-warnings",
+           *JS_RUNTIME_ARGS, f"ytsearch30:{q}"]
+    proc = subprocess.run(
+        cmd, capture_output=True, text=True, encoding="utf-8",
+        errors="replace", timeout=240,
+    )
+    if proc.returncode != 0:
+        tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-8:]
+        raise RuntimeError("\n".join(tail) or "yt-dlp devolvió un error.")
+    data = json.loads(proc.stdout)
+    items = []
+    seen = set()
+    for e in data.get("entries") or []:
+        if not e:
+            continue
+        vid = e.get("id") or (e.get("url") or "").split("v=")[-1].split("&")[0]
+        if not vid or vid in seen:
+            continue
+        seen.add(vid)
+        raw_title = (e.get("title") or "").strip()
+        unavailable = (not raw_title) or raw_title.startswith(("[Private", "[Deleted"))
+        items.append({
+            "id": vid,
+            "title": raw_title or "(sin título)",
+            "uploader": e.get("uploader") or e.get("channel") or "",
             "duration": e.get("duration"),
             "thumbnail": f"https://i.ytimg.com/vi/{vid}/mqdefault.jpg",
             "unavailable": unavailable,
@@ -993,13 +1037,17 @@ def api_playlist():
                 return jsonify({"error": empty_list_message(url, info.get("title") or "")}), 404
         else:
             return jsonify({"error": empty_list_message(url, info.get("title") or "")}), 404
-    # Criterio automático «ya la tienes»: marcar las canciones cuyo MP3 ya
-    # está en la carpeta destino (subcarpeta con el nombre de la playlist).
-    base_dir = (request.args.get("dir") or "").strip()
-    base = Path(base_dir).expanduser() if base_dir else DEFAULT_DOWNLOAD_DIR
+    _mark_criteria(info, request.args.get("dir"), request.args.get("dmin"), request.args.get("dmax"))
+    return jsonify(info)
+
+
+def _mark_criteria(info: dict, base_dir: str | None, dmin_raw, dmax_raw) -> None:
+    """Criterios automáticos sobre una lista ya leída: marca en cada item
+    «exists» (ya está el MP3 en la carpeta destino) e «in_range» (duración
+    dentro del rango), y deja los contadores en el info."""
+    base = Path(base_dir).expanduser() if (base_dir or "").strip() else DEFAULT_DOWNLOAD_DIR
     keys = existing_title_keys(base / sanitize_filename(info["title"], "Playlist"))
-    # Criterio automático por duración: solo entran las del rango elegido.
-    dmin, dmax = dur_range_secs(request.args.get("dmin"), request.args.get("dmax"))
+    dmin, dmax = dur_range_secs(dmin_raw, dmax_raw)
     n_existing = 0
     n_out = 0
     for it in info["items"]:
@@ -1013,6 +1061,32 @@ def api_playlist():
     info["out_count"] = n_out
     info["dur_min"] = dmin
     info["dur_max"] = dmax
+
+
+@app.get("/api/search")
+def api_search():
+    """Buscador interno (v1.9): texto libre -> lista de resultados."""
+    q = (request.args.get("q") or "").strip()
+    if not q:
+        return jsonify({"error": "Escribe un artista o una canción para buscar."}), 400
+    try:
+        items = search_items(q)
+    except subprocess.TimeoutExpired:
+        return jsonify({"error": "Tiempo de espera agotado al buscar."}), 504
+    except json.JSONDecodeError:
+        return jsonify({"error": "No se pudo interpretar la respuesta de yt-dlp."}), 502
+    except RuntimeError as exc:
+        return jsonify({"error": str(exc)}), 502
+    if not items:
+        return jsonify({"error": f"Sin resultados para «{q}»."}), 404
+    info = {
+        "title": f"Búsqueda · {q}",
+        "uploader": "",
+        "count": len(items),
+        "kind": "busqueda",
+        "items": items,
+    }
+    _mark_criteria(info, request.args.get("dir"), request.args.get("dmin"), request.args.get("dmax"))
     return jsonify(info)
 
 

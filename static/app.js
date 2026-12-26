@@ -2,7 +2,12 @@
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
 
-let currentPlaylist = { title: "Playlist", items: [] };
+// Estado (v1.9): la vista puede traer varias listas a la vez (cola de
+// URLs o una búsqueda). Cada grupo conserva su título: al descargar se
+// crea un trabajo por grupo, cada uno a su carpeta.
+let groups = [];
+const allItems = () => groups.flatMap(g => g.items);
+const findItem = (key) => allItems().find(t => t._key === key);
 let pollTimer = null;
 
 const fmtDur = (s) => {
@@ -47,27 +52,55 @@ fetch("/api/health").then(r => r.json()).then(d => {
 
 $("#playlist-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const url = $("#url").value.trim();
+  const raw = $("#url").value.trim();
   const errBox = $("#load-error");
   const btn = $("#btn-load");
   errBox.hidden = true;
   btn.disabled = true;
-  btn.innerHTML = '<span class="spinner"></span>Leyendo playlist…';
+  // Una tanda nueva: se limpia la vista y los filtros.
+  groups = [];
+  $("#track-search").value = "";
+  $("#tab-filter").value = "no-shorts";
+  const params = "&dir=" + encodeURIComponent($("#out_dir").value.trim()) + "&dmin=" + encodeURIComponent($("#dur_min").value) + "&dmax=" + encodeURIComponent($("#dur_max").value);
+  const urls = [...new Set(raw.match(/https?:\/\/[^\s]+/g) || [])];
+  const errors = [];
   try {
-    const r = await fetch("/api/playlist?url=" + encodeURIComponent(url) + "&dir=" + encodeURIComponent($("#out_dir").value.trim()) + "&dmin=" + encodeURIComponent($("#dur_min").value) + "&dmax=" + encodeURIComponent($("#dur_max").value));
-    const data = await r.json();
-    if (!r.ok) throw new Error(data.error || "No se pudo leer la playlist.");
-    renderPlaylist(data);
+    if (urls.length) {
+      // Cola (v1.9): se carga cada URL y se añade como grupo, en orden.
+      for (let i = 0; i < urls.length; i++) {
+        btn.innerHTML = `<span class="spinner"></span>Leyendo ${i + 1}/${urls.length}…`;
+        try {
+          const r = await fetch("/api/playlist?url=" + encodeURIComponent(urls[i]) + params);
+          const data = await r.json();
+          if (!r.ok) throw new Error(data.error || "No se pudo leer la playlist.");
+          addGroup(data);
+        } catch (err) {
+          errors.push(`${urls[i]}: ${err.message}`);
+        }
+      }
+    } else {
+      // Buscador interno (v1.9): texto libre sin URL.
+      btn.innerHTML = '<span class="spinner"></span>Buscando…';
+      const r = await fetch("/api/search?q=" + encodeURIComponent(raw) + params);
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.error || "No se pudo buscar.");
+      addGroup(data);
+    }
     localStorage.setItem("ytmp3.out_dir", $("#out_dir").value.trim());
     localStorage.setItem("ytmp3.dur_min", $("#dur_min").value);
     localStorage.setItem("ytmp3.dur_max", $("#dur_max").value);
+    if (!groups.length) throw new Error(errors.join("\n") || "No se pudo cargar nada.");
+    if (errors.length) {
+      errBox.textContent = "Algunas URL no cargaron:\n" + errors.join("\n");
+      errBox.hidden = false;
+    }
   } catch (err) {
     errBox.textContent = err.message;
     errBox.hidden = false;
-    $("#step-tracks").hidden = true;
+    if (!groups.length) $("#step-tracks").hidden = true;
   } finally {
     btn.disabled = false;
-    btn.textContent = "Cargar playlist";
+    btn.textContent = "Cargar";
   }
 });
 
@@ -76,59 +109,83 @@ const fmtMins = (secs) => {
   return Number.isInteger(m) ? String(m) : String(Math.round(m * 10) / 10);
 };
 
-function renderPlaylist(data) {
-  currentPlaylist = { title: data.title || "Playlist", items: data.items || [], durMin: data.dur_min, durMax: data.dur_max };
-  $("#playlist-title").textContent = currentPlaylist.title;
-  const kindLabel = data.kind === "canal" ? "canal/perfil" : data.kind === "artista-topic" ? "artista (Topic)" : data.kind === "artista-discografia" ? "artista (discografía)" : "playlist";
-  $("#playlist-meta").textContent = [data.note || "", data.uploader, `${data.count} ${kindLabel === "canal/perfil" ? "videos" : "canciones"}`, data.existing_count ? `${data.existing_count} ya en tu carpeta` : "", data.out_count ? `${data.out_count} fuera de ${fmtMins(data.dur_min)}–${fmtMins(data.dur_max)} min` : ""].filter(Boolean).join(" · ");
+const KIND_LABELS = { canal: "canal/perfil", "artista-topic": "artista (Topic)", "artista-discografia": "artista (discografía)", busqueda: "resultados", playlist: "playlist" };
 
-  // Filtro de Shorts: visible solo si hay pestaña de Shorts; por defecto, fuera.
-  const hasShorts = currentPlaylist.items.some(t => /short/i.test(t.tab || ""));
-  const filterSel = $("#tab-filter");
+function addGroup(data) {
+  const gi = groups.length;
+  const items = (data.items || []).map(t => ({ ...t, _key: gi + ":" + t.id, _group: data.title || "Playlist" }));
+  groups.push({
+    title: data.title || "Playlist",
+    items,
+    durMin: data.dur_min,
+    durMax: data.dur_max,
+    meta: [data.note || "", data.uploader, `${data.count ?? items.length} ${KIND_LABELS[data.kind] === "canal/perfil" ? "videos" : "canciones"}`, data.existing_count ? `${data.existing_count} ya en tu carpeta` : "", data.out_count ? `${data.out_count} fuera de ${fmtMins(data.dur_min)}–${fmtMins(data.dur_max)} min` : ""].filter(Boolean).join(" · "),
+  });
+  renderHeader();
+  // Filtro de Shorts: visible solo si algún grupo trae pestaña de Shorts.
+  const hasShorts = allItems().some(t => /short/i.test(t.tab || ""));
   $("#tab-filter-label").hidden = !hasShorts;
-  filterSel.value = "no-shorts";
-  $("#track-search").value = "";
-
   renderTrackList();
 }
 
-function visibleItems() {
-  const mode = $("#tab-filter").value;
-  let list = currentPlaylist.items;
-  if (!$("#tab-filter-label").hidden) {
-    if (mode === "only-shorts") list = list.filter(t => /short/i.test(t.tab || ""));
-    else if (mode === "no-shorts") list = list.filter(t => !/short/i.test(t.tab || ""));
+function renderHeader() {
+  if (groups.length === 1) {
+    $("#playlist-title").textContent = groups[0].title;
+    $("#playlist-meta").textContent = groups[0].meta;
+  } else {
+    $("#playlist-title").textContent = `Cola · ${groups.length} listas`;
+    const total = allItems().length;
+    $("#playlist-meta").textContent = `${total} canciones en ${groups.length} listas — cada una baja a su carpeta`;
   }
-  const q = ($("#track-search").value || "").trim().toLowerCase();
-  if (q) list = list.filter(t => `${t.title || ""} ${t.uploader || ""}`.toLowerCase().includes(q));
-  return list;
 }
 
-function renderTrackList() {
-  const shown = visibleItems();
-  const ul = $("#track-list");
-  ul.innerHTML = shown.map((t) => {
-    const outr = t.in_range === false && !t.unavailable;
-    const note = t.duration == null ? "duración desconocida" : `fuera de ${fmtMins(currentPlaylist.durMin)}–${fmtMins(currentPlaylist.durMax)} min`;
-    return `
+function visibleItems(list) {
+  const mode = $("#tab-filter").value;
+  let out = list;
+  if (!$("#tab-filter-label").hidden) {
+    if (mode === "only-shorts") out = out.filter(t => /short/i.test(t.tab || ""));
+    else if (mode === "no-shorts") out = out.filter(t => !/short/i.test(t.tab || ""));
+  }
+  const q = ($("#track-search").value || "").trim().toLowerCase();
+  if (q) out = out.filter(t => `${t.title || ""} ${t.uploader || ""}`.toLowerCase().includes(q));
+  return out;
+}
+
+function trackHtml(t, g) {
+  const outr = t.in_range === false && !t.unavailable;
+  const note = t.duration == null ? "duración desconocida" : `fuera de ${fmtMins(g.durMin)}–${fmtMins(g.durMax)} min`;
+  return `
     <li class="track${t.unavailable ? " unavailable" : ""}${t.exists ? " exists" : ""}${outr ? " outrange" : ""}">
-      <input type="checkbox" class="track-check${t.exists || outr ? " is-skip" : ""}" data-id="${esc(t.id)}" ${t.unavailable || t.exists || outr ? "" : "checked"} ${t.unavailable ? "disabled" : ""} aria-label="Seleccionar ${esc(t.title)}">
+      <input type="checkbox" class="track-check${t.exists || outr ? " is-skip" : ""}" data-id="${esc(t._key)}" ${t.unavailable || t.exists || outr ? "" : "checked"} ${t.unavailable ? "disabled" : ""} aria-label="Seleccionar ${esc(t.title)}">
       <img src="${esc(t.thumbnail)}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">
       <div>
         <div class="t-title"${outr ? ` data-note="${esc(note)}"` : ""}>${esc(t.title)}</div>
         <div class="t-sub">${[esc(t.uploader || ""), esc(t.tab || "")].filter(Boolean).join(" · ")}</div>
         <div class="t-trim" title="Recortar antes de descargar: solo se baja ese tramo. Vacío = canción completa">
           <span>✂️ Recorte</span>
-          <input type="text" class="trim-start" data-id="${esc(t.id)}" placeholder="Inicio 0:00" value="${esc(t.trim_start || "")}" ${t.unavailable ? "disabled" : ""} aria-label="Inicio del recorte de ${esc(t.title)}">
+          <input type="text" class="trim-start" data-id="${esc(t._key)}" placeholder="Inicio 0:00" value="${esc(t.trim_start || "")}" ${t.unavailable ? "disabled" : ""} aria-label="Inicio del recorte de ${esc(t.title)}">
           <span>–</span>
-          <input type="text" class="trim-end" data-id="${esc(t.id)}" placeholder="Fin ${fmtDur(t.duration)}" value="${esc(t.trim_end || "")}" ${t.unavailable ? "disabled" : ""} aria-label="Fin del recorte de ${esc(t.title)}">
+          <input type="text" class="trim-end" data-id="${esc(t._key)}" placeholder="Fin ${fmtDur(t.duration)}" value="${esc(t.trim_end || "")}" ${t.unavailable ? "disabled" : ""} aria-label="Fin del recorte de ${esc(t.title)}">
         </div>
       </div>
       <div class="t-dur">${fmtDur(t.duration)}</div>
     </li>`;
-  }).join("");
+}
 
-  $("#tot-count").textContent = shown.length;
+function renderTrackList() {
+  const ul = $("#track-list");
+  const multi = groups.length > 1;
+  let html = "";
+  let shownCount = 0;
+  for (const g of groups) {
+    const shown = visibleItems(g.items);
+    if (!shown.length) continue;
+    shownCount += shown.length;
+    if (multi) html += `<li class="group-head">${esc(g.title)} <span class="muted">· ${shown.length} canciones</span></li>`;
+    html += shown.map(t => trackHtml(t, g)).join("");
+  }
+  ul.innerHTML = html;
+  $("#tot-count").textContent = shownCount;
   updateSelCount();
   $("#step-tracks").hidden = false;
   $("#step-tracks").scrollIntoView({ behavior: "smooth", block: "start" });
@@ -137,11 +194,19 @@ function renderTrackList() {
 $("#tab-filter").addEventListener("change", renderTrackList);
 $("#track-search").addEventListener("input", renderTrackList);
 
-function selectedItems() {
+function selectedByGroup() {
   const ids = new Set($$(".track-check:checked").map(cb => cb.dataset.id));
   // Una canción que un criterio dejó fuera, si se marca a mano, va forzada.
   // Una con recorte también va forzada: es una versión distinta a la completa.
-  return currentPlaylist.items.filter(t => ids.has(t.id)).map(t => ({ ...t, force: !!(t.exists || t.in_range === false || trimOf(t)) }));
+  return groups
+    .map(g => ({
+      title: g.title,
+      items: g.items.filter(t => ids.has(t._key)).map(t => ({ ...t, force: !!(t.exists || t.in_range === false || trimOf(t)) })),
+    }))
+    .filter(x => x.items.length);
+}
+function selectedItems() {
+  return selectedByGroup().flatMap(x => x.items);
 }
 function updateSelCount() {
   const sel = selectedItems();
@@ -162,7 +227,7 @@ $("#track-list").addEventListener("change", updateSelCount);
 $("#track-list").addEventListener("input", (e) => {
   const inp = e.target.closest(".trim-start, .trim-end");
   if (!inp) return;
-  const item = currentPlaylist.items.find(t => t.id === inp.dataset.id);
+  const item = findItem(inp.dataset.id);
   if (!item) return;
   if (inp.classList.contains("trim-start")) item.trim_start = inp.value;
   else item.trim_end = inp.value;
@@ -182,7 +247,8 @@ $("#check-all").addEventListener("change", (e) => {
 });
 
 $("#btn-download").addEventListener("click", async () => {
-  const items = selectedItems();
+  const byGroup = selectedByGroup();
+  const items = byGroup.flatMap(x => x.items);
   if (!items.length) return;
   const bad = items.find(t => { const tr = trimOf(t); return tr && tr.invalid; });
   if (bad) { alert(`El recorte de «${bad.title}» no vale: el fin debe ser después del inicio (ej. 0:30 – 1:45).`); return; }
@@ -200,21 +266,24 @@ $("#btn-download").addEventListener("click", async () => {
         throw new Error("Ese archivo no parece un cookies.txt válido (expórtalo con “Get cookies.txt LOCALLY”).");
       }
     }
-    const r = await fetch("/api/download", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        items,
-        quality: $("#quality").value,
-        out_dir: $("#out_dir").value.trim(),
-        playlist_title: currentPlaylist.title,
-        dmin: $("#dur_min").value,
-        dmax: $("#dur_max").value,
-        cookies_content,
-      }),
-    });
-    const data = await r.json();
-    if (!r.ok) throw new Error(data.error || "No se pudo iniciar la descarga.");
+    // Un trabajo por grupo (v1.9): cada lista baja a su propia carpeta.
+    for (const grp of byGroup) {
+      const r = await fetch("/api/download", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          items: grp.items,
+          quality: $("#quality").value,
+          out_dir: $("#out_dir").value.trim(),
+          playlist_title: grp.title,
+          dmin: $("#dur_min").value,
+          dmax: $("#dur_max").value,
+          cookies_content,
+        }),
+      });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.error || "No se pudo iniciar la descarga.");
+    }
     localStorage.setItem("ytmp3.out_dir", $("#out_dir").value.trim());
     $("#step-jobs").hidden = false;
     await refreshJobs();
