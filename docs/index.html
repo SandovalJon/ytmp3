@@ -18,7 +18,7 @@
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎵</text></svg>">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon.svg">
-<script>const APP_VERSION = 'v1.1.0';</script>
+<script>const APP_VERSION = 'v1.2.0';</script>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -90,7 +90,7 @@
 
   <section id="instalacion" class="panel">
     <h2>Instalación (Windows)</h2>
-    <p class="muted">Son cuatro pasos y solo se hacen una vez. Después, la app arranca con doble clic.</p>
+    <p class="muted">Descarga, descomprime y doble clic: <code>Iniciar.cmd</code> instala todo solo la primera vez.</p>
 
     <h3 class="step-title">Antes de empezar necesitas</h3>
     <ul class="req-list">
@@ -115,14 +115,10 @@
       </div>
     </div>
 
-    <h3 class="step-title">Paso 2 · Prepara el entorno (una sola vez)</h3>
-    <p class="muted">Abre una terminal dentro de la carpeta <code>ytmp3</code> y pega esto:</p>
-    <div class="code-wrap">
-      <button class="copy-btn" type="button" data-copy="code-setup">Copiar</button>
-      <pre class="code" id="code-setup"><code>cd ytmp3
-python -m venv .venv
-.venv\Scripts\python.exe -m pip install yt-dlp flask imageio-ffmpeg</code></pre>
-    </div>
+    <h3 class="step-title">Paso 2 · Doble clic en <code>Iniciar.cmd</code></h3>
+    <p>Dentro de la carpeta descomprimida, haz <b>doble clic en <code>Iniciar.cmd</code></b> y espera: la primera vez crea el entorno e instala las dependencias solo (necesita Internet y tarda unos minutos). Cuando termina, el navegador se abre solo en <code>http://127.0.0.1:5088</code>.</p>
+    <p class="hint">No cierres la ventana negra (la consola) mientras la app esté abierta o descargando: es el motor. Para detener la app, ciérrala. Las siguientes veces, el mismo doble clic arranca directo, sin instalar nada.</p>
+    <p class="muted">¿Sin Python? <code>Iniciar.cmd</code> te avisa y te abre la página de descarga; instálalo marcando <b>“Add python.exe to PATH”</b> y vuelve a hacer doble clic.</p>
 
     <h3 class="step-title">Paso 3 · Deno (opcional, recomendado)</h3>
     <p class="muted">Algunos formatos de YouTube lo necesitan. Instálalo y después <b>cierra y reabre la terminal</b>.</p>
@@ -131,14 +127,18 @@ python -m venv .venv
       <pre class="code" id="code-deno"><code>winget install --id DenoLand.Deno -e --scope user</code></pre>
     </div>
 
-    <h3 class="step-title">Paso 4 · Arranca la app</h3>
-    <p>Haz <b>doble clic en <code>Iniciar.cmd</code></b>: el navegador se abre solo en <code>http://127.0.0.1:5088</code>.</p>
-    <p class="muted">O, desde la terminal:</p>
+    <h3 class="step-title">Instalación manual (solo si la prefieres así)</h3>
+    <p class="muted">Abre una terminal dentro de la carpeta <code>ytmp3</code> y pega esto; después, arranca con doble clic en <code>Iniciar.cmd</code> o con el segundo bloque:</p>
+    <div class="code-wrap">
+      <button class="copy-btn" type="button" data-copy="code-setup">Copiar</button>
+      <pre class="code" id="code-setup"><code>cd ytmp3
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt</code></pre>
+    </div>
     <div class="code-wrap">
       <button class="copy-btn" type="button" data-copy="code-run">Copiar</button>
       <pre class="code" id="code-run"><code>.venv\Scripts\python.exe app.py</code></pre>
     </div>
-    <p class="hint">No cierres la ventana negra (la consola) mientras la app esté abierta o descargando: es el motor. Para detener la app, ciérrala.</p>
   </section>
 
   <section id="android" class="panel">
